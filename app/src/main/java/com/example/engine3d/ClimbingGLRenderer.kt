@@ -1506,7 +1506,11 @@ class ClimbingGLRenderer(
         val app = visual?.appearance
         val hs = (visual?.heightScale ?: 1.0f).coerceIn(0.58f, 1.14f)
         val muscle = (visual?.muscleScale ?: 1.0f).coerceIn(0.62f, 1.48f)
-        val limbBulk = (0.60f + muscle * 0.42f) * (0.72f + hs * 0.28f)
+        val forearmBulk = (0.58f + (visual?.forearmScale ?: muscle).coerceIn(0.62f, 1.50f) * 0.44f) * (0.72f + hs * 0.28f)
+        val upperArmBulk = (0.58f + (visual?.upperArmScale ?: muscle).coerceIn(0.62f, 1.50f) * 0.44f) * (0.72f + hs * 0.28f)
+        val thighBulk = (0.58f + (visual?.thighScale ?: muscle).coerceIn(0.62f, 1.50f) * 0.44f) * (0.72f + hs * 0.28f)
+        val calfBulk = (0.58f + (visual?.calfScale ?: muscle).coerceIn(0.62f, 1.50f) * 0.44f) * (0.72f + hs * 0.28f)
+        val coreScaleVal = (visual?.coreScale ?: muscle).coerceIn(0.62f, 1.55f)
         val headMult = (stage?.headScale ?: 1.0f) * hs.coerceIn(0.76f, 1.06f)
         val wearsHarness = stage?.wearsHarness ?: snap.hasRope
         val isSwimwear = stage?.isSwimwear ?: false
@@ -1677,7 +1681,7 @@ class ClimbingGLRenderer(
         }
 
         val pelvisBulk = 0.72f + hs * 0.28f
-        val torsoBulk = (0.60f + muscle * 0.44f) * pelvisBulk
+        val torsoBulk = (0.58f + coreScaleVal * 0.46f) * pelvisBulk
         val uArm = charMeshes.upperArm
         val fArm = charMeshes.forearm
         val thighM = charMeshes.thigh
@@ -1859,40 +1863,41 @@ class ClimbingGLRenderer(
                     val sleeveEnd = anchor3 + (joint3 - anchor3) * (if (isProStage) 0.94f else 0.48f)
                     if (!isSwimwear) {
                         su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawTaperedSegment(su, uArm, anchor3, sleeveEnd, sleeveR, sleeveG, sleeveB, 0.86f, limbBulk * 1.14f)
+                        drawTaperedSegment(su, uArm, anchor3, sleeveEnd, sleeveR, sleeveG, sleeveB, 0.86f, upperArmBulk * 1.14f)
                         if (isProStage) su.bindWorldTex(texClothingId, 4.6f, 0.72f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, uArm, sleeveEnd, joint3, if (isProStage) sleeveR else skinR, if (isProStage) sleeveG else skinG, if (isProStage) sleeveB else skinB, 0.80f, limbBulk)
+                        drawTaperedSegment(su, uArm, sleeveEnd, joint3, if (isProStage) sleeveR else skinR, if (isProStage) sleeveG else skinG, if (isProStage) sleeveB else skinB, 0.80f, upperArmBulk)
                     } else {
                         su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, uArm, anchor3, joint3, skinR, skinG, skinB, 0.78f, limbBulk)
+                        drawTaperedSegment(su, uArm, anchor3, joint3, skinR, skinG, skinB, 0.78f, upperArmBulk)
                     }
                     // Rounded deltoid cap blending arm straight into shoulder girdle
                     val jCap = charMeshes.jointCap ?: sphereMesh
+                    val elbowBulk = (upperArmBulk + forearmBulk) * 0.5f
                     if (jCap != null) {
                         if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
                         drawCharMesh(jCap, anchor3, 0.070f * torsoBulk, 0.070f * torsoBulk, 0.070f * torsoBulk, 0f, if (isSwimwear) skinR else sleeveR, if (isSwimwear) skinG else sleeveG, if (isSwimwear) skinB else sleeveB, 0.84f)
                         // Oversized seamless elbow joint cap closing ALL bend wedges!
                         if (isProStage) su.bindWorldTex(texClothingId, 4.6f, 0.65f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawCharMesh(jCap, joint3, 0.056f * limbBulk, 0.056f * limbBulk, 0.056f * limbBulk, 0f, if (isProStage) 0.28f else skinR, if (isProStage) 0.24f else skinG, if (isProStage) 0.22f else skinB, 0.82f)
+                        drawCharMesh(jCap, joint3, 0.056f * elbowBulk, 0.056f * elbowBulk, 0.056f * elbowBulk, 0f, if (isProStage) 0.28f else skinR, if (isProStage) 0.24f else skinG, if (isProStage) 0.22f else skinB, 0.82f)
                         // Seamless wrist cap joining forearm into palm
                         su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawCharMesh(jCap, tip3, 0.038f * limbBulk, 0.038f * limbBulk, 0.038f * limbBulk, 0f, skinR, skinG, skinB, 0.78f)
+                        drawCharMesh(jCap, tip3, 0.038f * forearmBulk, 0.038f * forearmBulk, 0.038f * forearmBulk, 0f, skinR, skinG, skinB, 0.78f)
                     } else {
                         if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
                         drawSphere(su, anchor3, 0.068f * torsoBulk, if (isSwimwear) skinR else sleeveR, if (isSwimwear) skinG else sleeveG, if (isSwimwear) skinB else sleeveB, 0.86f)
                         if (isProStage) su.bindWorldTex(texClothingId, 4.6f, 0.65f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawSphere(su, joint3, 0.056f * limbBulk, if (isProStage) 0.28f else skinR, if (isProStage) 0.24f else skinG, if (isProStage) 0.22f else skinB, 0.86f)
+                        drawSphere(su, joint3, 0.056f * elbowBulk, if (isProStage) 0.28f else skinR, if (isProStage) 0.24f else skinG, if (isProStage) 0.22f else skinB, 0.86f)
                     }
                     if (isProStage) {
                         su.bindWorldTex(texClothingId, 4.6f, 0.72f)
                         val patchEnd = joint3 + (tip3 - joint3) * 0.26f
                         val cuffStart = joint3 + (tip3 - joint3) * 0.78f
-                        drawTaperedSegment(su, fArm, joint3, patchEnd, 0.30f, 0.25f, 0.22f, 0.90f, limbBulk * 1.06f)
-                        drawTaperedSegment(su, fArm, patchEnd, cuffStart, torsoR, torsoG, torsoB, 0.86f, limbBulk * 1.04f)
-                        drawTaperedSegment(su, fArm, cuffStart, tip3, 0.16f, 0.18f, 0.21f, 0.86f, limbBulk * 0.98f)
+                        drawTaperedSegment(su, fArm, joint3, patchEnd, 0.30f, 0.25f, 0.22f, 0.90f, forearmBulk * 1.06f)
+                        drawTaperedSegment(su, fArm, patchEnd, cuffStart, torsoR, torsoG, torsoB, 0.86f, forearmBulk * 1.04f)
+                        drawTaperedSegment(su, fArm, cuffStart, tip3, 0.16f, 0.18f, 0.21f, 0.86f, forearmBulk * 0.98f)
                     } else {
                         su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, fArm, joint3, tip3, skinR, skinG, skinB, 0.78f, limbBulk)
+                        drawTaperedSegment(su, fArm, joint3, tip3, skinR, skinG, skinB, 0.78f, forearmBulk)
                     }
                 }
 
@@ -1913,42 +1918,43 @@ class ClimbingGLRenderer(
                 val thighColG = if (isSwimwear) skinG else bottomG
                 val thighColB = if (isSwimwear) skinB else bottomB
                 val jCap = charMeshes.jointCap ?: sphereMesh
+                val kneeBulk = (thighBulk + calfBulk) * 0.5f
                 // Rounded hip/glute socket sphere blending thigh seamlessly into pelvisGlutes!
                 if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
                 if (jCap != null) {
-                    drawCharMesh(jCap, anchor3, 0.088f * muscle * pelvisBulk, 0.088f * muscle * pelvisBulk, 0.088f * muscle * pelvisBulk, 0f, thighColR, thighColG, thighColB, 0.88f)
+                    drawCharMesh(jCap, anchor3, 0.088f * thighBulk * 0.94f, 0.088f * thighBulk * 0.94f, 0.088f * thighBulk * 0.94f, 0f, thighColR, thighColG, thighColB, 0.88f)
                 } else {
-                    drawSphere(su, anchor3, 0.088f * muscle * pelvisBulk, thighColR, thighColG, thighColB, 0.90f)
+                    drawSphere(su, anchor3, 0.088f * thighBulk * 0.94f, thighColR, thighColG, thighColB, 0.90f)
                 }
                 if (thighM != null && calfM != null) {
                     val thighStart = if (pal.wearsHarness) {
                         val loopEnd = anchor3 + (joint3 - anchor3) * 0.22f
                         su.bindWorldTex(texClothingId, 5.2f, 0.65f)
-                        drawTaperedSegment(su, thighM, anchor3, loopEnd, 0.12f, 0.15f, 0.19f, 0.88f, limbBulk * 1.13f)
+                        drawTaperedSegment(su, thighM, anchor3, loopEnd, 0.12f, 0.15f, 0.19f, 0.88f, thighBulk * 1.13f)
                         loopEnd
                     } else anchor3
                     if (!pal.hasLongPants && !isSwimwear) {
                         val shortsEnd = anchor3 + (joint3 - anchor3) * 0.72f
                         su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawTaperedSegment(su, thighM, thighStart, shortsEnd, thighColR, thighColG, thighColB, 0.90f, limbBulk * 1.10f)
+                        drawTaperedSegment(su, thighM, thighStart, shortsEnd, thighColR, thighColG, thighColB, 0.90f, thighBulk * 1.10f)
                         su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, thighM, shortsEnd, joint3, skinR, skinG, skinB, 0.80f, limbBulk * 0.94f)
+                        drawTaperedSegment(su, thighM, shortsEnd, joint3, skinR, skinG, skinB, 0.80f, thighBulk * 0.94f)
                     } else {
                         if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawTaperedSegment(su, thighM, thighStart, joint3, thighColR, thighColG, thighColB, 0.90f, limbBulk * 1.06f)
+                        drawTaperedSegment(su, thighM, thighStart, joint3, thighColR, thighColG, thighColB, 0.90f, thighBulk * 1.06f)
                     }
                     // Large seamless knee joint cap closing ALL thigh-to-calf wedges at any bend angle!
                     val kneeIsSkin = !pal.hasLongPants || isSwimwear
                     val kneeColR = if (kneeIsSkin) skinR else thighColR
                     val kneeColG = if (kneeIsSkin) skinG else thighColG
                     val kneeColB = if (kneeIsSkin) skinB else thighColB
-                    val kneeRad = if (kneeIsSkin) 0.068f * limbBulk else 0.075f * limbBulk
+                    val kneeRad = if (kneeIsSkin) 0.068f * kneeBulk else 0.075f * kneeBulk
                     if (kneeIsSkin) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
                     if (jCap != null) {
                         drawCharMesh(jCap, joint3, kneeRad, kneeRad, kneeRad, 0f, kneeColR, kneeColG, kneeColB, 0.86f)
                         // Seamless ankle cap connecting trouser cuff / shin into boot collar
                         if (pal.hasLongPants) su.bindWorldTex(texClothingId, 4.6f, 0.72f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawCharMesh(jCap, tip3, 0.052f * limbBulk, 0.052f * limbBulk, 0.052f * limbBulk, 0f, if (pal.hasLongPants) bottomR * 0.84f else skinR, if (pal.hasLongPants) bottomG * 0.84f else skinG, if (pal.hasLongPants) bottomB * 0.84f else skinB, 0.88f)
+                        drawCharMesh(jCap, tip3, 0.052f * calfBulk, 0.052f * calfBulk, 0.052f * calfBulk, 0f, if (pal.hasLongPants) bottomR * 0.84f else skinR, if (pal.hasLongPants) bottomG * 0.84f else skinG, if (pal.hasLongPants) bottomB * 0.84f else skinB, 0.88f)
                     } else {
                         drawSphere(su, joint3, kneeRad, kneeColR, kneeColG, kneeColB, 0.88f)
                     }
@@ -1958,11 +1964,11 @@ class ClimbingGLRenderer(
                     if (pal.hasLongPants) {
                         su.bindWorldTex(texClothingId, 4.6f, 0.72f)
                         val cuffStart = joint3 + (tip3 - joint3) * 0.78f
-                        drawTaperedSegment(su, calfM, joint3, cuffStart, calfR, calfG, calfB, 0.92f, limbBulk * 1.08f)
-                        drawTaperedSegment(su, calfM, cuffStart, tip3, calfR * 0.84f, calfG * 0.84f, calfB * 0.84f, 0.92f, limbBulk * 1.18f)
+                        drawTaperedSegment(su, calfM, joint3, cuffStart, calfR, calfG, calfB, 0.92f, calfBulk * 1.08f)
+                        drawTaperedSegment(su, calfM, cuffStart, tip3, calfR * 0.84f, calfG * 0.84f, calfB * 0.84f, 0.92f, calfBulk * 1.18f)
                     } else {
                         su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, calfM, joint3, tip3, calfR, calfG, calfB, 0.82f, limbBulk * 0.98f)
+                        drawTaperedSegment(su, calfM, joint3, tip3, calfR, calfG, calfB, 0.82f, calfBulk * 0.98f)
                     }
                 }
                 su.bindNoTex()
@@ -1980,12 +1986,12 @@ class ClimbingGLRenderer(
             if (gluteMesh != null) {
                 drawTiltedCharMesh(
                     gluteMesh, pelvis3,
-                    muscle * pelvisBulk * 0.96f, hs * 1.02f, muscle * pelvisBulk * 1.04f,
+                    coreScaleVal * pelvisBulk * 0.94f, hs * 1.02f, coreScaleVal * pelvisBulk * 1.00f,
                     180f, spineTiltZDeg * 0.45f,
                     bottomR, bottomG, bottomB, 0.90f
                 )
             } else {
-                drawEllipsoid(su, pelvis3, 0.145f * muscle * pelvisBulk, 0.110f * hs, 0.105f * muscle * pelvisBulk, bottomR, bottomG, bottomB, 0.90f)
+                drawEllipsoid(su, pelvis3, 0.145f * coreScaleVal * pelvisBulk, 0.110f * hs, 0.105f * coreScaleVal * pelvisBulk, bottomR, bottomG, bottomB, 0.90f)
             }
             su.bindNoTex()
             LowPolyCharacterRenderer.drawHarnessDetails(

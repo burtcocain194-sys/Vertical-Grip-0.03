@@ -21,7 +21,7 @@ object MeshBuilders {
      */
     fun buildCliffMesh(
         field: RockSurfaceField,
-        cols: Int = 62,
+        cols: Int = if (field.worldWidth >= 20f) 108 else 62,
         rows: Int = 92
     ): MeshData {
         val xMin = -1.6f

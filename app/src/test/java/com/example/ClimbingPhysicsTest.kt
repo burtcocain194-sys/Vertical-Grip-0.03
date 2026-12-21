@@ -22,13 +22,16 @@ class ClimbingPhysicsTest {
     @Test
     fun allRoutesHaveValidStartHoldsBoltsAndReachableSpacing() {
         val crags = RouteCatalog.crags
-        assertEquals(7, crags.size)
-        assertEquals(listOf("3–5", "4–6", "5–7", "5–8", "5–7+", "4–7", "6–8+"), crags.map { it.gradeRange })
+        assertEquals(10, crags.size)
+        assertEquals(
+            listOf("3–5+", "4–6+", "5–7+", "5–8+", "5–8", "4–7+", "6–9-", "3–7+", "3–8", "4–9+"),
+            crags.map { it.gradeRange }
+        )
         for (crag in crags) {
-            assertEquals("Expected 3 routes at ${crag.name}", 3, crag.routes.size)
+            assertEquals("Expected 8 routes at ${crag.name}", 8, crag.routes.size)
         }
         val routes = RouteCatalog.allRoutes
-        assertEquals(21, routes.size)
+        assertEquals(80, routes.size)
         for (route in routes) {
             val holdIds = route.holds.map { it.id }.toSet()
             assertTrue("Missing start LH in ${route.id}", route.startLeftHand in holdIds)
@@ -36,7 +39,7 @@ class ClimbingPhysicsTest {
             assertTrue("Missing start LF in ${route.id}", route.startLeftFoot in holdIds)
             assertTrue("Missing start RF in ${route.id}", route.startRightFoot in holdIds)
             assertTrue("Missing anchor bolt in ${route.id}", route.bolts.any { it.isAnchor })
-            assertTrue("Crag must be wide enough for 3 routes (${route.widthMeters}m)", route.widthMeters >= 13.5f)
+            assertTrue("Crag must be wide enough for 8 routes (${route.widthMeters}m)", route.widthMeters >= 28.0f)
 
             val sortedByY = route.holds.sortedBy { it.y }
             for (i in 1 until sortedByY.size) {
@@ -350,8 +353,10 @@ class ClimbingPhysicsTest {
         val mutChar = chars.first { it.id == "mut_typ" }
         val kraftChar = chars.first { it.id == "kraft_typ" }
         val flexChar = chars.first { it.id == "flex_typ" }
-        assertTrue("Anfänger skills must all be < 10", com.example.model.SkillType.entries.all { lowChar.baseSkills[it] < 10f })
-        assertTrue("Profi skills must all be > 90", com.example.model.SkillType.entries.all { proChar.baseSkills[it] > 90f })
+        val trainableNonWeight = com.example.model.SkillType.entries.filter { it != com.example.model.SkillType.GEWICHT }
+        assertTrue("Anfänger skills must all be < 10", trainableNonWeight.all { lowChar.baseSkills[it] < 10f })
+        assertTrue("Profi skills must all be > 90", trainableNonWeight.all { proChar.baseSkills[it] > 90f })
+        assertTrue("Anfänger should start with more unused fat (kg) than Profi", lowChar.baseSkills.fatKg > proChar.baseSkills.fatKg + 5f)
         assertTrue("Mut specialist must stand out", mutChar.baseSkills.mut > 90f && mutChar.baseSkills.kraft < 60f)
         assertTrue("Kraft specialist must stand out", kraftChar.baseSkills.kraft > 90f && kraftChar.baseSkills.mut < 60f)
         assertTrue("Flexibilität specialist must stand out", flexChar.baseSkills.gelenkigkeit > 90f && flexChar.baseSkills.kraft < 60f)
@@ -430,8 +435,8 @@ class ClimbingPhysicsTest {
 
     @Test
     fun weightSkillScalesFatigueRate() {
-        val lightSkills = com.example.model.CharacterSkills(ausdauer = 40f, kraft = 40f, gelenkigkeit = 40f, mut = 40f, balance = 40f, griffkraft = 40f, konzentration = 40f, gewicht = 15f)
-        val heavySkills = lightSkills.copy(gewicht = 90f)
+        val lightSkills = com.example.model.CharacterSkills(ausdauer = 40f, kraft = 40f, gelenkigkeit = 40f, mut = 40f, balance = 40f, griffkraft = 40f, konzentration = 40f, fatKg = 2.0f)
+        val heavySkills = lightSkills.copy(fatKg = 16.0f)
         assertTrue(heavySkills.weightLoadFactor > lightSkills.weightLoadFactor)
 
         val lightEng = wallEngine("adlerdach")
@@ -764,13 +769,23 @@ class ClimbingPhysicsTest {
         }
         val firstBoltId = engine.snapshot().ropeClip.nearbyBoltId!!
         val firstBolt = route.bolts.first { it.id == firstBoltId }
-        val hand = LimbType.RIGHT_HAND
+        val hand = if (firstBolt.x <= engine.snapshot().pelvis.x) LimbType.LEFT_HAND else LimbType.RIGHT_HAND
         val gateSign = if (engine.snapshot().ropeClip.quickdrawGateOnRight) 1f else -1f
         val gateTarget = Vec2(firstBolt.x, firstBolt.y - 0.24f)
         engine.triggerGrabRope(hand)
-        for (pt in listOf(gateTarget + Vec2(gateSign * 0.20f, -0.04f), gateTarget + Vec2(gateSign * 0.08f, 0f), gateTarget)) {
+        engine.onJoystickDragStart(hand)
+        for (pt in listOf(
+            gateTarget + Vec2(gateSign * 0.24f, -0.08f),
+            gateTarget + Vec2(gateSign * 0.16f, 0.0f),
+            gateTarget + Vec2(gateSign * 0.06f, 0.0f),
+            gateTarget
+        )) {
             engine.onJoystickDrag(hand, ((pt - gateTarget) / ClimbingPhysicsEngine.CLIP_SPAN).clampedLength(1f))
-            repeat(8) { engine.step(0.025f) }
+            repeat(8) {
+                engine.step(0.025f)
+                if (firstBoltId in engine.snapshot().clippedBoltIds) break
+            }
+            if (firstBoltId in engine.snapshot().clippedBoltIds) break
         }
         assertTrue("Expected bolt clipped before fall test", firstBoltId in engine.snapshot().clippedBoltIds)
 
@@ -900,5 +915,75 @@ class ClimbingPhysicsTest {
         }
         assertTrue("Bolt must clip from outside gate side", boltId in engine.snapshot().clippedBoltIds)
         assertTrue("Carabiner should realistically swing during clip (maxSwing=$maxSwing)", maxSwing > 1.0f)
+    }
+
+    @Test
+    fun climbTrainingReportEvaluatesAllFiveDimensionsAndAwardsSkillGains() {
+        val engine = wallEngine("sonnenplatte")
+        // Perform several climbing moves and physics steps to accumulate real telemetry
+        val limbs = listOf(LimbType.LEFT_HAND, LimbType.RIGHT_HAND, LimbType.LEFT_FOOT, LimbType.RIGHT_FOOT)
+        repeat(4) {
+            for (limb in limbs) {
+                engine.onJoystickDragStart(limb)
+                engine.onJoystickDrag(limb, Vec2(if (limb == LimbType.LEFT_FOOT) -0.35f else 0.15f, 1.0f))
+                repeat(4) { engine.step(0.03f) }
+                engine.onJoystickRelease(limb)
+                repeat(6) { engine.step(0.03f) }
+            }
+        }
+        repeat(80) { engine.step(0.03f) }
+
+        val partial = engine.buildTrainingReport(isSummit = false)
+        val summit = engine.buildTrainingReport(isSummit = true)
+
+        assertTrue("Partial climb should earn progress", partial.hasEarnedProgress)
+        assertTrue("Summit climb should earn progress", summit.hasEarnedProgress)
+
+        val expectedLabels = listOf("Bewegungen", "Anstrengung", "Mut", "Ausdauer", "Dehnung")
+        assertEquals(expectedLabels, partial.categories.map { it.label })
+        assertEquals(expectedLabels, summit.categories.map { it.label })
+
+        for (cat in summit.categories) {
+            assertTrue("${cat.label} score out of range: ${cat.scorePct}", cat.scorePct in 10..100)
+        }
+        assertTrue("Summit should award gains for trainable skills", summit.skillGains.size >= 6)
+        assertTrue("All skill gains must be positive", summit.skillGains.values.all { it > 0f })
+        assertEquals("Summit should report all 5 muscle groups", 5, summit.muscleGains.size)
+        assertTrue("Average heart rate should be realistic (> 60 BPM)", summit.avgHeartRateBpm > 60f)
+        assertTrue("Summit total gain (${summit.totalGain}) must exceed partial (${partial.totalGain})", summit.totalGain > partial.totalGain)
+    }
+
+    @Test
+    fun bodyWeightReflectsMusclesAndFatAndDetrainingFadesAfterSevenDays() {
+        val base = com.example.model.CharacterSkills(
+            ausdauer = 50f,
+            muskelUnterarm = 40f, muskelOberarm = 40f, muskelOberschenkel = 40f, muskelWaden = 40f, muskelRumpf = 40f,
+            gelenkigkeit = 50f, mut = 50f, balance = 50f, griffkraft = 50f, konzentration = 50f,
+            fatKg = 6.0f
+        )
+        val muscular = base.addMuscle(com.example.model.MuscleGroup.OBERARM, 40f)
+        val leaner = base.adjustFat(-3.0f)
+        assertTrue("Gaining muscle should increase kg body weight", muscular.bodyWeightKg(1f) > base.bodyWeightKg(1f))
+        assertTrue("Losing fat should decrease kg body weight", leaner.bodyWeightKg(1f) < base.bodyWeightKg(1f))
+
+        // No detraining within 7 days
+        assertEquals(base, base.applyDetraining(7f))
+        // After 21 days (2 extra weeks), physical stats drop faster than mental & fat creeps up
+        val decayed = base.applyDetraining(21f)
+        assertTrue("Ausdauer should decay after 21 days", decayed.ausdauer < base.ausdauer)
+        assertTrue("Unterarm should decay faster than Mut", (base.muskelUnterarm - decayed.muskelUnterarm) > (base.mut - decayed.mut))
+        assertTrue("Fat reserve should creep up when idle", decayed.fatKg > base.fatKg)
+    }
+
+    @Test
+    fun photoCragsExistWithBeginnerToProProgression() {
+        val ids = RouteCatalog.crags.map { it.id }.toSet()
+        assertTrue("gezeitenkarst crag missing", "gezeitenkarst" in ids)
+        assertTrue("sonnenbogen crag missing", "sonnenbogen" in ids)
+        assertTrue("salzgrat crag missing", "salzgrat" in ids)
+        val easy = RouteCatalog.allRoutes.minBy { it.recommendedSkill }
+        val hard = RouteCatalog.allRoutes.maxBy { it.recommendedSkill }
+        assertTrue("Should have clear beginner route (recommended <= 10), got ${easy.recommendedSkill}", easy.recommendedSkill <= 10)
+        assertTrue("Should have true pro route (recommended >= 80), got ${hard.recommendedSkill}", hard.recommendedSkill >= 80)
     }
 }

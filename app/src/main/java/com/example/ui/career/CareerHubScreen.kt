@@ -25,8 +25,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Lock
@@ -43,6 +46,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +74,7 @@ import com.example.model.CharacterSkills
 import com.example.model.CharacterVisualProfile
 import com.example.model.FeatureFlags
 import com.example.model.LifeStage
+import com.example.model.MuscleGroup
 import com.example.model.SkillType
 import com.example.ui.theme.CarabinerGold
 import com.example.ui.theme.ChalkWhite
@@ -377,6 +385,12 @@ private fun CharacterSkillsCard(
 ) {
     val profile = CharacterVisualProfile.from(character, stage, skills)
     val heightCm = (profile.heightScale * 176f).roundToInt()
+    val weightKg = skills.bodyWeightKg(profile.heightScale)
+    val muscleKg = skills.muscleMassKg(profile.heightScale)
+    val fatKgScaled = (skills.fatKg * (profile.heightScale * profile.heightScale).coerceIn(0.30f, 1.35f))
+    val baseSkeletonKg = (weightKg - muscleKg - fatKgScaled).coerceAtLeast(10f)
+    var showMuscleDetail by remember { mutableStateOf(false) }
+    var showWeightDetail by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -389,7 +403,7 @@ private fun CharacterSkillsCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // Live character figure preview reacting to Age, Height & Muscle Mass!
+                // Live character figure preview reacting to Age, Height & per-muscle Mass!
                 CharacterGrowthPreview(
                     profile = profile,
                     modifier = Modifier
@@ -417,7 +431,7 @@ private fun CharacterSkillsCard(
                         }
                         Surface(shape = RoundedCornerShape(7.dp), color = SlateDeep) {
                             Text(
-                                text = "Muskel ${(profile.muscleScale * 100f).roundToInt()}%",
+                                text = "${"%.1f".format(weightKg)} kg",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = CarabinerGold,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -441,32 +455,88 @@ private fun CharacterSkillsCard(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             val rows = SkillType.entries.chunked(2)
             for (pair in rows) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
                 ) {
                     for (skill in pair) {
-                        val value = skills[skill]
-                        Column(modifier = Modifier.weight(1f)) {
+                        val isKraft = skill == SkillType.KRAFT
+                        val isGewicht = skill == SkillType.GEWICHT
+                        val value = if (isKraft) skills.muscleAverage else skills[skill]
+                        val displayValue = if (isGewicht) {
+                            "${"%.1f".format(weightKg)} kg"
+                        } else {
+                            "${value.roundToInt()}"
+                        }
+                        val barProgress = if (isGewicht) {
+                            ((weightKg - 15f) / 75f).coerceIn(0.05f, 1f)
+                        } else {
+                            (value / 100f).coerceIn(0f, 1f)
+                        }
+                        val barColor = if (isGewicht) {
+                            if (fatKgScaled <= 4.5f) GripExcellent else if (fatKgScaled <= 8.5f) CarabinerGold else GripModerate
+                        } else when {
+                            value >= 60f -> GripExcellent
+                            value >= 35f -> CarabinerGold
+                            else -> GripModerate
+                        }
+                        val clickableMod = when {
+                            isKraft -> Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showMuscleDetail = !showMuscleDetail }
+                                .testTag("skill_kraft_detail_toggle")
+                            isGewicht -> Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showWeightDetail = !showWeightDetail }
+                                .testTag("skill_weight_detail_toggle")
+                            else -> Modifier
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (isKraft || isGewicht) Modifier.height(48.dp) else Modifier.padding(vertical = 4.dp))
+                                .then(clickableMod)
+                                .padding(horizontal = if (isKraft || isGewicht) 4.dp else 0.dp)
+                        ) {
                             Row(
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(skill.displayName, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
-                                Text("${value.roundToInt()}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = ChalkWhite)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = skill.displayName,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isKraft || isGewicht) FontWeight.Bold else FontWeight.Normal
+                                        ),
+                                        color = if (isKraft || isGewicht) ChalkWhite else SandMuted
+                                    )
+                                    if (isKraft || isGewicht) {
+                                        val expanded = if (isKraft) showMuscleDetail else showWeightDetail
+                                        Icon(
+                                            imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                            contentDescription = if (expanded) "Details schließen" else "Details öffnen",
+                                            tint = CarabinerGold,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = displayValue,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = ChalkWhite
+                                )
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             LinearProgressIndicator(
-                                progress = { (value / 100f).coerceIn(0f, 1f) },
-                                color = when {
-                                    value >= 60f -> GripExcellent
-                                    value >= 35f -> CarabinerGold
-                                    else -> GripModerate
-                                },
+                                progress = { barProgress },
+                                color = barColor,
                                 trackColor = SlateDeep,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -476,6 +546,83 @@ private fun CharacterSkillsCard(
                         }
                     }
                     if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+
+            // Expandable 5-Muscle-Group Detail Breakdown
+            AnimatedVisibility(visible = showMuscleDetail) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SlateDeep,
+                    border = BorderStroke(1.dp, CarabinerGold.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .testTag("muscle_groups_detail_card")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Text(
+                            text = "MUSKELGRUPPEN (KRAFT-DETAIL)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                            color = CarabinerGold
+                        )
+                        MuscleGroup.entries.forEach { group ->
+                            val mv = skills.getMuscle(group)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(group.displayName, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = ChalkWhite)
+                                    Text("${mv.roundToInt()}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = CarabinerGold)
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (mv / 100f).coerceIn(0f, 1f) },
+                                    color = when {
+                                        mv >= 60f -> GripExcellent
+                                        mv >= 35f -> CarabinerGold
+                                        else -> GripModerate
+                                    },
+                                    trackColor = SlateCard,
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable Weight Composition Detail Breakdown (Skeleton + Muscle + Fat in kg)
+            AnimatedVisibility(visible = showWeightDetail) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SlateDeep,
+                    border = BorderStroke(1.dp, SlateBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .testTag("weight_detail_card")
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("Basis", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+                            Text("${"%.1f".format(baseSkeletonKg)} kg", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = ChalkWhite)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("Muskeln", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+                            Text("+${"%.1f".format(muscleKg)} kg", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = GripExcellent)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("Fettpolster", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+                            Text("+${"%.1f".format(fatKgScaled)} kg", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = if (fatKgScaled > 7f) GripModerate else CarabinerGold)
+                        }
+                    }
                 }
             }
         }
@@ -526,41 +673,51 @@ private fun CharacterGrowthPreview(
         )
 
         val figH = size.height * 0.72f * (hs / 1.06f)
-        val limbBulk = (0.58f + muscle * 0.42f) * (0.72f + hs * 0.28f)
+        val upperArmBulk = (0.58f + profile.upperArmScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
+        val forearmBulk = (0.58f + profile.forearmScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
+        val thighBulk = (0.58f + profile.thighScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
+        val calfBulk = (0.58f + profile.calfScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
+        val coreBulk = profile.coreScale.coerceIn(0.62f, 1.55f)
         val shoulderW = figH * 0.34f * (0.64f + muscle * 0.38f)
-        val hipW = figH * 0.23f * (0.74f + muscle * 0.24f)
+        val hipW = figH * 0.23f * (0.74f + coreBulk * 0.24f)
         val headR = figH * 0.115f * stage.headScale
 
         val footY = groundY - 2f
         val hipY = footY - figH * 0.44f
+        val kneeY = (hipY + footY) * 0.52f
         val shoulderY = hipY - figH * 0.30f
         val headY = shoulderY - headR * 1.15f
 
-        val legStroke = 6.5f * limbBulk
-        val armStroke = 5.4f * limbBulk
+        val thighStroke = 6.8f * thighBulk
+        val calfStroke = 5.8f * calfBulk
+        val upperArmStroke = 5.8f * upperArmBulk
+        val forearmStroke = 4.9f * forearmBulk
         val legSep = hipW * 0.55f
 
-        // Legs (thigh + calf)
-        drawLine(pants, Offset(cx - legSep, hipY), Offset(cx - legSep * 1.15f, footY - 4f), legStroke, StrokeCap.Round)
-        drawLine(pants, Offset(cx + legSep, hipY), Offset(cx + legSep * 1.15f, footY - 4f), legStroke, StrokeCap.Round)
+        // Legs (thigh + calf scaled independently!)
+        drawLine(pants, Offset(cx - legSep, hipY), Offset(cx - legSep * 1.08f, kneeY), thighStroke, StrokeCap.Round)
+        drawLine(pants, Offset(cx - legSep * 1.08f, kneeY), Offset(cx - legSep * 1.15f, footY - 4f), calfStroke, StrokeCap.Round)
+        drawLine(pants, Offset(cx + legSep, hipY), Offset(cx + legSep * 1.08f, kneeY), thighStroke, StrokeCap.Round)
+        drawLine(pants, Offset(cx + legSep * 1.08f, kneeY), Offset(cx + legSep * 1.15f, footY - 4f), calfStroke, StrokeCap.Round)
         // Shoes / bare feet
-        drawCircle(shoe, legStroke * 0.65f, Offset(cx - legSep * 1.18f, footY - 2f))
-        drawCircle(shoe, legStroke * 0.65f, Offset(cx + legSep * 1.18f, footY - 2f))
+        drawCircle(shoe, calfStroke * 0.68f, Offset(cx - legSep * 1.18f, footY - 2f))
+        drawCircle(shoe, calfStroke * 0.68f, Offset(cx + legSep * 1.18f, footY - 2f))
 
-        // Arms (slight athletic flex showing biceps/forearms!)
+        // Arms (upper arm + forearm scaled independently!)
         val elbowY = shoulderY + figH * 0.16f
         val handY = hipY + figH * 0.04f
         val sleeveColor = if (stage.isSwimwear) skin else shirt
-        drawLine(sleeveColor, Offset(cx - shoulderW * 0.52f, shoulderY + 3f), Offset(cx - shoulderW * 0.72f, elbowY), armStroke * 1.08f, StrokeCap.Round)
-        drawLine(skin, Offset(cx - shoulderW * 0.72f, elbowY), Offset(cx - shoulderW * 0.60f, handY), armStroke * 0.90f, StrokeCap.Round)
-        drawLine(sleeveColor, Offset(cx + shoulderW * 0.52f, shoulderY + 3f), Offset(cx + shoulderW * 0.72f, elbowY), armStroke * 1.08f, StrokeCap.Round)
-        drawLine(skin, Offset(cx + shoulderW * 0.72f, elbowY), Offset(cx + shoulderW * 0.60f, handY), armStroke * 0.90f, StrokeCap.Round)
+        drawLine(sleeveColor, Offset(cx - shoulderW * 0.52f, shoulderY + 3f), Offset(cx - shoulderW * 0.72f, elbowY), upperArmStroke * 1.06f, StrokeCap.Round)
+        drawLine(skin, Offset(cx - shoulderW * 0.72f, elbowY), Offset(cx - shoulderW * 0.60f, handY), forearmStroke * 0.96f, StrokeCap.Round)
+        drawLine(sleeveColor, Offset(cx + shoulderW * 0.52f, shoulderY + 3f), Offset(cx + shoulderW * 0.72f, elbowY), upperArmStroke * 1.06f, StrokeCap.Round)
+        drawLine(skin, Offset(cx + shoulderW * 0.72f, elbowY), Offset(cx + shoulderW * 0.60f, handY), forearmStroke * 0.96f, StrokeCap.Round)
 
         // Torso
+        val torsoW = shoulderW * (0.86f + coreBulk * 0.16f).coerceIn(0.88f, 1.18f)
         drawRoundRect(
             color = shirt,
-            topLeft = Offset(cx - shoulderW * 0.5f, shoulderY),
-            size = Size(shoulderW, (hipY - shoulderY) * 1.06f),
+            topLeft = Offset(cx - torsoW * 0.5f, shoulderY),
+            size = Size(torsoW, (hipY - shoulderY) * 1.06f),
             cornerRadius = CornerRadius(10f, 10f)
         )
         // Swim trunks / climbing shorts band

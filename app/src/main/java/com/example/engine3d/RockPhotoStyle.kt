@@ -24,9 +24,9 @@ data class RockPhotoStyle(
 )
 
 object RockPhotoStyles {
-    fun forRouteId(routeId: String): RockPhotoStyle = when (routeId) {
-        // Kletterplatz 1: Südsektor · Sonnenplatten (UIAA 3–5) -> Warm golden honeycomb sandstone
-        "sp_morgenstrahl", "sonnenplatte", "sp_suedrippe" -> RockPhotoStyle(
+    fun forRouteId(routeId: String): RockPhotoStyle = when {
+        // Kletterplatz 1: Südsektor · Sonnenplatten (UIAA 3–5+) -> Warm golden honeycomb sandstone
+        routeId.startsWith("sp_") || routeId == "sonnenplatte" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_sandstone,
             secondaryResId = R.drawable.rock_photo_layered,
             tileScale = 0.28f,
@@ -36,8 +36,8 @@ object RockPhotoStyles {
             tintR = 1.04f, tintG = 1.01f, tintB = 0.96f
         )
 
-        // Kletterplatz 2: Westwand · Kalkkanten (UIAA 4–6) -> Pale sculpted Cretan karst limestone
-        "kk_band", "kalkkante", "kk_verschneidung" -> RockPhotoStyle(
+        // Kletterplatz 2: Westwand · Kalkkanten (UIAA 4–6+) -> Pale sculpted Cretan karst limestone
+        routeId.startsWith("kk_") || routeId == "kalkkante" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_karst_arch,
             secondaryResId = R.drawable.rock_photo_kreta_cream,
             tileScale = 0.26f,
@@ -47,8 +47,8 @@ object RockPhotoStyles {
             tintR = 1.02f, tintG = 1.01f, tintB = 1.00f
         )
 
-        // Kletterplatz 3: Mittelpfeiler · Risse (UIAA 5–7) -> Layered ochre sandstone with salt streaks
-        "er_risskante", "eidechsenriss", "er_turm" -> RockPhotoStyle(
+        // Kletterplatz 3: Mittelpfeiler · Risse (UIAA 5–7+) -> Layered ochre sandstone with salt streaks
+        routeId.startsWith("er_") || routeId == "eidechsenriss" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_layered,
             secondaryResId = R.drawable.rock_photo_sandstone,
             tileScale = 0.27f,
@@ -58,8 +58,8 @@ object RockPhotoStyles {
             tintR = 1.03f, tintG = 0.99f, tintB = 0.94f
         )
 
-        // Kletterplatz 4: Ostgrotte · Dächer (UIAA 5–8) -> Dark wet coastal karst/volcanic overhang
-        "ad_bogen", "adlerdach", "bergkoenig" -> RockPhotoStyle(
+        // Kletterplatz 4: Ostgrotte · Dächer (UIAA 5–8+) -> Dark wet coastal karst/volcanic overhang
+        routeId.startsWith("ad_") || routeId == "adlerdach" || routeId == "bergkoenig" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_coastal_wet,
             secondaryResId = R.drawable.rock_photo_karst_arch,
             tileScale = 0.30f,
@@ -69,8 +69,8 @@ object RockPhotoStyles {
             tintR = 1.05f, tintG = 1.04f, tintB = 1.00f
         )
 
-        // Kletterplatz 5: Alpengranit · Nordwand (UIAA 5–7+) -> Crisp speckled alpine granite
-        "ag_platte", "ag_riss", "ag_kante" -> RockPhotoStyle(
+        // Kletterplatz 5: Alpengranit · Nordwand (UIAA 5–8) -> Crisp speckled alpine granite
+        routeId.startsWith("ag_") -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_alpine_granite,
             secondaryResId = R.drawable.rock_photo_karst_arch,
             tileScale = 0.28f,
@@ -80,8 +80,8 @@ object RockPhotoStyles {
             tintR = 1.02f, tintG = 1.03f, tintB = 1.05f
         )
 
-        // Kletterplatz 6: Roter Canyon · Sandsteinturm (UIAA 4–7) -> Warm terracotta Moab sandstone
-        "rc_terrasse", "rc_spalt", "rc_turm" -> RockPhotoStyle(
+        // Kletterplatz 6: Roter Canyon · Sandsteinturm (UIAA 4–7+) -> Warm terracotta Moab sandstone
+        routeId.startsWith("rc_") -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_red_canyon,
             secondaryResId = R.drawable.rock_photo_sandstone,
             tileScale = 0.27f,
@@ -91,8 +91,8 @@ object RockPhotoStyles {
             tintR = 1.04f, tintG = 0.99f, tintB = 0.95f
         )
 
-        // Kletterplatz 7: Basaltpfeiler · Vulkanwand (UIAA 6–8+) -> Moody hexagonal volcanic basalt columns
-        "bp_saeule", "bp_pfeiler", "bp_dach" -> RockPhotoStyle(
+        // Kletterplatz 7: Basaltpfeiler · Vulkanwand (UIAA 6–9-) -> Moody hexagonal volcanic basalt columns
+        routeId.startsWith("bp_") -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_basalt_columns,
             secondaryResId = R.drawable.rock_photo_coastal_wet,
             tileScale = 0.29f,
@@ -102,8 +102,41 @@ object RockPhotoStyles {
             tintR = 1.08f, tintG = 1.08f, tintB = 1.10f
         )
 
+        // Kletterplatz 8: Gezeitenkarst · Küstenwand (Foto 145057) -> Sharp porous wet coastal karst
+        routeId.startsWith("gk_") -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_tidepool_karst,
+            secondaryResId = R.drawable.rock_photo_coastal_wet,
+            tileScale = 0.28f,
+            bumpStrength = 4.5f,
+            wetBaseHeight = 2.0f,
+            wetness = 0.34f,
+            tintR = 1.02f, tintG = 1.02f, tintB = 1.03f
+        )
+
+        // Kletterplatz 9: Sonnenbogen · Goldsandstein (Foto 145140) -> Golden honeycomb arch sandstone
+        routeId.startsWith("sb_") -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_golden_arch,
+            secondaryResId = R.drawable.rock_photo_sandstone,
+            tileScale = 0.26f,
+            bumpStrength = 4.3f,
+            wetBaseHeight = 0f,
+            wetness = 0.04f,
+            tintR = 1.05f, tintG = 1.01f, tintB = 0.95f
+        )
+
+        // Kletterplatz 10: Salzgrat · Klippenwand (Blend of Fotos 145140 & 145057)
+        routeId.startsWith("sg_") -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_golden_arch,
+            secondaryResId = R.drawable.rock_photo_tidepool_karst,
+            tileScale = 0.27f,
+            bumpStrength = 4.6f,
+            wetBaseHeight = 1.5f,
+            wetness = 0.18f,
+            tintR = 1.03f, tintG = 1.00f, tintB = 0.98f
+        )
+
         // Career Level 2: Bucht von Zakynthos (DWS) -> Bild 5 dry cream cliff above Bild 4 wet splash zone!
-        "karriere_l2_bucht" -> RockPhotoStyle(
+        routeId == "karriere_l2_bucht" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_kreta_cream,
             secondaryResId = R.drawable.rock_photo_coastal_wet,
             tileScale = 0.27f,
@@ -114,7 +147,7 @@ object RockPhotoStyles {
         )
 
         // Career Level 5: Gipfelgrat Outdoor -> Bild 6 sculpted Cretan karst limestone
-        "karriere_l5_fels_pro" -> RockPhotoStyle(
+        routeId == "karriere_l5_fels_pro" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_karst_arch,
             secondaryResId = R.drawable.rock_photo_sandstone,
             tileScale = 0.26f,
@@ -125,7 +158,7 @@ object RockPhotoStyles {
         )
 
         // Outdoor Boulder -> Bild 3 layered ochre sandstone
-        "boulder_outdoor" -> RockPhotoStyle(
+        routeId == "boulder_outdoor" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_layered,
             secondaryResId = R.drawable.rock_photo_sandstone,
             tileScale = 0.34f,
@@ -154,6 +187,8 @@ object RockPhotoStyles {
         R.drawable.rock_photo_karst_arch,
         R.drawable.rock_photo_alpine_granite,
         R.drawable.rock_photo_red_canyon,
-        R.drawable.rock_photo_basalt_columns
+        R.drawable.rock_photo_basalt_columns,
+        R.drawable.rock_photo_tidepool_karst,
+        R.drawable.rock_photo_golden_arch
     )
 }

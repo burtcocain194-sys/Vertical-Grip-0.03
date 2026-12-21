@@ -17,6 +17,7 @@ import com.example.model.CareerCatalog
 import com.example.model.CareerLevelDef
 import com.example.model.CharacterSkills
 import com.example.model.CharacterVisualProfile
+import com.example.model.ClimbTrainingReport
 import com.example.model.ClimbingEvent
 import com.example.model.ClimbingRoute
 import com.example.model.EnvironmentTheme
@@ -108,6 +109,9 @@ class ClimbingViewModel(
     private val _lastTrainingBanner = MutableStateFlow<String?>(null)
     val lastTrainingBanner: StateFlow<String?> = _lastTrainingBanner.asStateFlow()
 
+    private val _lastTrainingReport = MutableStateFlow<ClimbTrainingReport?>(null)
+    val lastTrainingReport: StateFlow<ClimbTrainingReport?> = _lastTrainingReport.asStateFlow()
+
     private var engine = ClimbingPhysicsEngine(routes.first())
 
     private val _surfaceField = MutableStateFlow(engine.rockSurface)
@@ -156,10 +160,23 @@ class ClimbingViewModel(
 
     fun unlockVorstiegForActive() = markBelayExamPassedForActive()
 
+    init {
+        viewModelScope.launch {
+            val days = careerRepository.checkDetraining(_selectedCharacterId.value)
+            if (days > 7f) {
+                _lastTrainingBanner.value = "Trainingspause (${days.toInt()} Tage): Körperliche Skills leicht gesunken."
+            }
+        }
+    }
+
     fun selectCharacter(characterId: String) {
         _selectedCharacterId.value = characterId
         viewModelScope.launch {
+            val days = careerRepository.checkDetraining(characterId)
             careerRepository.selectCharacter(characterId)
+            if (days > 7f) {
+                _lastTrainingBanner.value = "Trainingspause (${days.toInt()} Tage): Skills leicht abgebaut."
+            }
         }
     }
 
@@ -236,6 +253,7 @@ class ClimbingViewModel(
 
         val field = RockSurfaceField(route)
         summitSavedForRun = false
+        _lastTrainingReport.value = null
         _isNewBest.value = false
         _showFirstTip.value = true
         _orbitYawDeg.value = 0f
@@ -281,6 +299,7 @@ class ClimbingViewModel(
 
         val field = RockSurfaceField(route)
         summitSavedForRun = false
+        _lastTrainingReport.value = null
         _isNewBest.value = false
         _showFirstTip.value = false
         _orbitYawDeg.value = 0f
@@ -320,6 +339,7 @@ class ClimbingViewModel(
         gripMapStorage?.loadInto(route.id, field)
 
         summitSavedForRun = false
+        _lastTrainingReport.value = null
         _isNewBest.value = false
         _orbitYawDeg.value = 0f
         _orbitPitchDeg.value = 0f
@@ -346,7 +366,28 @@ class ClimbingViewModel(
         }
     }
 
+    private fun savePartialClimbTrainingIfEarned() {
+        if (summitSavedForRun) return
+        val report = engine.buildTrainingReport(isSummit = false)
+        if (!report.hasEarnedProgress) return
+        summitSavedForRun = true
+        val charId = _selectedCharacterId.value
+        val gains = report.skillGains
+        viewModelScope.launch {
+            careerRepository.applySkillGains(
+                characterId = charId,
+                gains = gains,
+                muscleGains = report.muscleGains,
+                fatDeltaKg = report.fatDeltaKg
+            )
+        }
+        _lastTrainingReport.value = report
+        _lastTrainingBanner.value =
+            "Training (${report.routeName}): Bew. ${report.movementScore}% · Anstr. ${report.effortScore}% · Mut ${report.courageScore}% · Ausd. ${report.enduranceScore}% · Dehn. ${report.stretchScore}% (+${"%.1f".format(report.totalGain)})"
+    }
+
     fun restartCurrentRoute() {
+        savePartialClimbTrainingIfEarned()
         val climbing = _screen.value as? AppScreen.Climbing ?: return
         when {
             climbing.careerLevelNumber != null -> startCareerLevel(climbing.careerLevelNumber, climbing.indoorRouteId)
@@ -374,6 +415,7 @@ class ClimbingViewModel(
     }
 
     fun backFromClimbing() {
+        savePartialClimbTrainingIfEarned()
         val climbing = _screen.value as? AppScreen.Climbing
         when {
             climbing?.careerLevelNumber != null -> openCareerHub()
@@ -468,25 +510,35 @@ class ClimbingViewModel(
             _events.tryEmit(event)
             if (event is ClimbingEvent.SummitReached && !summitSavedForRun) {
                 summitSavedForRun = true
+                val report = engine.buildTrainingReport(isSummit = true)
+                _lastTrainingReport.value = report
                 val climbing = _screen.value as? AppScreen.Climbing
                 val charId = _selectedCharacterId.value
                 viewModelScope.launch {
+                    careerRepository.applySkillGains(
+                        characterId = charId,
+                        gains = report.skillGains,
+                        muscleGains = report.muscleGains,
+                        fatDeltaKg = report.fatDeltaKg
+                    )
                     when {
                         climbing?.careerLevelNumber != null -> {
-                            careerRepository.completeCareerLevel(charId, climbing.careerLevelNumber)
+                            careerRepository.completeCareerLevel(charId, climbing.careerLevelNumber, grantFlatBonus = false)
                             if (climbing.careerLevelNumber == 4) {
                                 careerRepository.markLeadClipExamPassed(charId)
                                 _lastTrainingBanner.value = "Vorstiegschein komplett bestanden! Alle Vorstieg-Routen sind frei!"
+                            } else {
+                                _lastTrainingBanner.value = "Level ${climbing.careerLevelNumber} abgeschlossen · +${"%.1f".format(report.totalGain)} Skill-Punkte!"
                             }
                             _isNewBest.value = true
                         }
                         climbing?.isBoulderTraining == true -> {
-                            careerRepository.applyHolisticGain(charId, 1.8f)
-                            _lastTrainingBanner.value = "Bouldern abgeschlossen! Alle 7 Skills +1,8"
+                            _lastTrainingBanner.value = "Bouldern bewertet (Ø ${report.overallScore}%) · +${"%.1f".format(report.totalGain)} Skill-Punkte!"
                         }
                         else -> {
                             val best = repository.recordSummit(snap.route.id, snap.elapsedMs, snap.falls)
                             _isNewBest.value = best
+                            _lastTrainingBanner.value = "Fels-Training (${snap.route.name}): Ø ${report.overallScore}% · +${"%.1f".format(report.totalGain)} Skill-Punkte!"
                         }
                     }
                 }

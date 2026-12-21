@@ -27,8 +27,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Height
 import androidx.compose.material.icons.filled.Lock
@@ -44,7 +49,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +106,9 @@ fun RouteMenuScreen(
     routes: List<ClimbingRoute>,
     records: Map<String, RouteRecord>,
     vorstiegUnlocked: Boolean,
+    activeSkillAvg: Float = 0f,
+    trainingBanner: String? = null,
+    onDismissBanner: () -> Unit = {},
     onStartRoute: (String) -> Unit,
     onOpenLicenses: () -> Unit,
     onOpenGuide: () -> Unit
@@ -105,6 +116,9 @@ fun RouteMenuScreen(
     val toppedCount = routes.count { (records[it.id]?.completedCount ?: 0) > 0 }
     val effectiveUnlocked = FeatureFlags.UNLOCK_ALL_FOR_TESTING || vorstiegUnlocked
     val crags = remember(routes) { RouteCatalog.crags }
+    var expandedCragIds by remember(crags) {
+        mutableStateOf(crags.firstOrNull()?.id?.let { setOf(it) } ?: emptySet())
+    }
 
     Box(
         modifier = Modifier
@@ -213,10 +227,55 @@ fun RouteMenuScreen(
                         color = ChalkWhite
                     )
                     Text(
-                        text = "UIAA 3–8",
+                        text = "UIAA 3–9+",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                         color = CarabinerGold
                     )
+                }
+            }
+
+            if (!trainingBanner.isNullOrBlank()) {
+                item(key = "training_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GripExcellent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, GripExcellent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("routes_training_banner")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FitnessCenter,
+                                contentDescription = null,
+                                tint = GripExcellent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = trainingBanner,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = ChalkWhite,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissBanner,
+                                modifier = Modifier.testTag("dismiss_training_banner_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Meldung schließen",
+                                    tint = SandMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -249,12 +308,22 @@ fun RouteMenuScreen(
                 }
             }
 
-            // Kletterplatz Cards (each containing 3 routes on one wide sculpted photorealistic rock face!)
+            // Kletterplatz Cards (each containing 8 routes on one wide sculpted photorealistic rock face)
             items(crags, key = { it.id }) { crag ->
+                val isExpanded = crag.id in expandedCragIds
                 CragSectionCard(
                     crag = crag,
                     records = records,
                     locked = !effectiveUnlocked,
+                    activeSkillAvg = activeSkillAvg,
+                    expanded = isExpanded,
+                    onToggleExpand = {
+                        expandedCragIds = if (isExpanded) {
+                            expandedCragIds - crag.id
+                        } else {
+                            expandedCragIds + crag.id
+                        }
+                    },
                     onStartRoute = { routeId ->
                         if (effectiveUnlocked) onStartRoute(routeId) else onOpenLicenses()
                     },
@@ -273,6 +342,9 @@ private fun CragSectionCard(
     crag: CragArea,
     records: Map<String, RouteRecord>,
     locked: Boolean,
+    activeSkillAvg: Float,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onStartRoute: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -288,13 +360,15 @@ private fun CragSectionCard(
         modifier = modifier.testTag("crag_card_${crag.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Kletterplatz Header
+            // Kletterplatz Header (tap to expand/collapse routes)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(SlateCard.copy(alpha = 0.65f))
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .clickable(onClick = onToggleExpand)
+                    .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 14.dp)
+                    .testTag("crag_header_${crag.id}")
             ) {
                 val rockStyle = remember(representative.id) { RockPhotoStyles.forRouteId(representative.id) }
                 Box(
@@ -356,26 +430,42 @@ private fun CragSectionCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        StatChip(Icons.Filled.Height, "${representative.heightMeters.roundToInt()} m Wand")
+                        StatChip(Icons.Filled.Height, "${representative.heightMeters.roundToInt()} m")
+                        StatChip(Icons.Filled.TrendingUp, "${crag.routes.size} Routen")
                         StatChip(Icons.Filled.CheckCircle, "$toppedInCrag/${crag.routes.size} Top", tint = if (toppedInCrag == crag.routes.size) GripExcellent else SandMuted)
                     }
                 }
-            }
-
-            // 3 Route Rows inside this Kletterplatz
-            crag.routes.forEachIndexed { idx, route ->
-                if (idx > 0) {
-                    HorizontalDivider(
-                        color = SlateBorder.copy(alpha = 0.45f),
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                IconButton(
+                    onClick = onToggleExpand,
+                    modifier = Modifier.testTag("crag_toggle_${crag.id}")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (expanded) "Routen einklappen" else "Routen anzeigen",
+                        tint = SandMuted
                     )
                 }
-                CragRouteRow(
-                    route = route,
-                    record = records[route.id],
-                    locked = locked,
-                    onStart = { onStartRoute(route.id) }
-                )
+            }
+
+            // Route rows inside this Kletterplatz
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    crag.routes.forEachIndexed { idx, route ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                color = SlateBorder.copy(alpha = 0.45f),
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                        CragRouteRow(
+                            route = route,
+                            record = records[route.id],
+                            locked = locked,
+                            activeSkillAvg = activeSkillAvg,
+                            onStart = { onStartRoute(route.id) }
+                        )
+                    }
+                }
             }
         }
     }
@@ -386,6 +476,7 @@ private fun CragRouteRow(
     route: ClimbingRoute,
     record: RouteRecord?,
     locked: Boolean,
+    activeSkillAvg: Float,
     onStart: () -> Unit
 ) {
     val gradeColor = difficultyColor(route.difficultyLevel)
@@ -443,6 +534,19 @@ private fun CragRouteRow(
             Spacer(modifier = Modifier.height(3.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatChip(Icons.Filled.TrendingUp, "${route.overhangPercent}% Üb.")
+                val rec = route.recommendedSkill
+                val skillLabel = when {
+                    rec <= 15 -> "Einsteiger"
+                    rec <= 42 -> "Mittel · $rec+"
+                    rec <= 64 -> "Schwer · $rec+"
+                    else -> "Profi · $rec+"
+                }
+                val skillTint = when {
+                    activeSkillAvg >= rec -> GripExcellent
+                    activeSkillAvg >= rec - 14f -> CarabinerGold
+                    else -> GripOverhang
+                }
+                StatChip(Icons.Filled.FitnessCenter, skillLabel, tint = skillTint)
                 record?.bestTimeMs?.let { best ->
                     StatChip(Icons.Filled.Timer, formatClimbTime(best), tint = CarabinerGold)
                 }

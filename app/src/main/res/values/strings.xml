@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Felsgriff</string>
+    <string name="app_name">Vertical GRIP</string>
     <string name="tagline">3D Sportklettern am Naturfels</string>
     <string name="routes_title">Kletterplätze</string>
     <string name="topped_summary">%1$d / %2$d Top</string>

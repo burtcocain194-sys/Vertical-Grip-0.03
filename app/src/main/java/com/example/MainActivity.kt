@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                 val activeCareerLevel by viewModel.activeCareerLevel.collectAsStateWithLifecycle()
                 val activeVisualProfile by viewModel.activeVisualProfile.collectAsStateWithLifecycle()
                 val trainingBanner by viewModel.lastTrainingBanner.collectAsStateWithLifecycle()
+                val lastTrainingReport by viewModel.lastTrainingReport.collectAsStateWithLifecycle()
 
                 val activeCharacter = CareerCatalog.characterById(selectedCharId)
                 val activeEntity = careerEntities[selectedCharId]
@@ -118,6 +119,9 @@ class MainActivity : ComponentActivity() {
                             routes = viewModel.routes,
                             records = records,
                             vorstiegUnlocked = vorstiegUnlocked,
+                            activeSkillAvg = activeSkills.average,
+                            trainingBanner = trainingBanner,
+                            onDismissBanner = viewModel::dismissTrainingBanner,
                             onStartRoute = viewModel::startRoute,
                             onOpenLicenses = viewModel::openLicenses,
                             onOpenGuide = viewModel::openGuide
@@ -223,6 +227,7 @@ class MainActivity : ComponentActivity() {
                             orbitPitchDeg = orbitPitchDeg,
                             careerLevel = activeCareerLevel,
                             characterVisual = activeVisualProfile,
+                            trainingReport = lastTrainingReport,
                             onPhysicsStep = viewModel::stepPhysicsFromGL,
                             onJoystickDragStart = viewModel::onJoystickDragStart,
                             onJoystickDrag = viewModel::onJoystickDrag,

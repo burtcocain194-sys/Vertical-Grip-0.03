@@ -178,7 +178,8 @@ data class ClimbingRoute(
     val cragGradeRange: String = "",
     val laneCenterX: Float = widthMeters * 0.5f,
     val companionHolds: List<RockHold> = emptyList(),
-    val companionBolts: List<QuickdrawBolt> = emptyList()
+    val companionBolts: List<QuickdrawBolt> = emptyList(),
+    val recommendedSkill: Int = 10
 ) {
     val anchorBolt: QuickdrawBolt get() = bolts.first { it.isAnchor }
 
@@ -330,13 +331,34 @@ data class PhysicsSnapshot(
     val activeIndoorRouteId: String? = null,
     val isStandingOnGround: Boolean = false,
     val isHangingFromRope: Boolean = false,
-    val wallSwingOffset: Float = 0f
+    val wallSwingOffset: Float = 0f,
+    val heartRateBpm: Int = 76,
+    val heartRateZone: HeartRateZone = HeartRateZone.LOW,
+    val muscleFatigue: MuscleFatigue = MuscleFatigue(),
+    val fearPenalty: Float = 0f
 ) {
     val altitudeMeters: Float get() = (chest.y.coerceAtLeast(0f)).coerceAtMost(route.heightMeters)
     val progressFraction: Float
         get() = (altitudeMeters / route.anchorBolt.y).coerceIn(0f, 1f)
     val averageStamina: Float
         get() = if (limbs.isEmpty()) 100f else limbs.values.map { it.stamina }.average().toFloat()
+}
+
+enum class HeartRateZone(val label: String) {
+    LOW("Niedrig"),
+    OPTIMAL("Training"),
+    HIGH("Hoch")
+}
+
+/** Per-muscle remaining energy (0..100%) tracked independently during each climb. */
+data class MuscleFatigue(
+    val forearm: Float = 100f,
+    val upperArm: Float = 100f,
+    val thigh: Float = 100f,
+    val calf: Float = 100f,
+    val core: Float = 100f
+) {
+    val lowest: Float get() = minOf(forearm, upperArm, thigh, calf, core)
 }
 
 /**

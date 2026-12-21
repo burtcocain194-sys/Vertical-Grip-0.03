@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Felsgriff"
+rootProject.name = "Vertical GRIP"
 
 include(":app")

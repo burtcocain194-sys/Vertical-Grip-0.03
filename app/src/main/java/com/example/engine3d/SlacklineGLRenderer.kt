@@ -259,7 +259,7 @@ class SlacklineGLRenderer(
         val limbBulk = (0.58f + muscle * 0.42f) * (0.72f + hs * 0.28f)
         val headMult = stage.headScale * hs.coerceIn(0.76f, 1.06f)
         val pelvisBulk = 0.72f + hs * 0.28f
-        val torsoBulk = (0.58f + muscle * 0.45f) * pelvisBulk
+        val torsoBulk = (0.58f + visual.coreScale.coerceIn(0.62f, 1.55f) * 0.45f) * pelvisBulk
 
         val pal = LowPolyCharacterRenderer.resolvePalette(
             characterId = visual.characterId,

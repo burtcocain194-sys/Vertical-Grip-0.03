@@ -65,7 +65,11 @@ data class DirectionalGripResult(
  */
 class RockSurfaceField(
     val route: ClimbingRoute,
-    val mapWidth: Int = if (route.widthMeters >= 12f) 144 else 128,
+    val mapWidth: Int = when {
+        route.widthMeters >= 20f -> 192
+        route.widthMeters >= 12f -> 144
+        else -> 128
+    },
     val mapHeight: Int = 256
 ) {
     val worldWidth: Float = route.widthMeters
@@ -171,9 +175,40 @@ class RockSurfaceField(
     private fun bakeHeightAndNormalCache() {
         for (iy in 0 until mapHeight) {
             val y = (iy.toFloat() / (mapHeight - 1)) * worldHeight
+            val rowOffset = iy * mapWidth
             for (ix in 0 until mapWidth) {
                 val x = (ix.toFloat() / (mapWidth - 1)) * worldWidth
-                cachedZ[iy * mapWidth + ix] = rawSurfaceZ(x, y)
+                cachedZ[rowOffset + ix] = rawBaseRockZ(x, y)
+            }
+        }
+        // Stamp each sculpted rock ledge/edge only inside its local bounding box (100x faster on large 8-route cliffs!)
+        val invDx = (mapWidth - 1) / worldWidth
+        val invDy = (mapHeight - 1) / worldHeight
+        for (f in sculptedFeatures) {
+            val spanX = f.rx * 2.0f
+            val spanY = f.ry * 2.0f
+            val xMin = ((f.x - spanX) * invDx).toInt().coerceIn(0, mapWidth - 1)
+            val xMax = ((f.x + spanX) * invDx).toInt().coerceIn(0, mapWidth - 1)
+            val yMin = ((f.y - spanY) * invDy).toInt().coerceIn(0, mapHeight - 1)
+            val yMax = ((f.y + spanY) * invDy).toInt().coerceIn(0, mapHeight - 1)
+            for (iy in yMin..yMax) {
+                val y = (iy.toFloat() / (mapHeight - 1)) * worldHeight
+                val dy = (y - f.y) / f.ry
+                val dy2 = dy * dy
+                val rowOffset = iy * mapWidth
+                for (ix in xMin..xMax) {
+                    val x = (ix.toFloat() / (mapWidth - 1)) * worldWidth
+                    val dx = (x - f.x) / f.rx
+                    val r2 = dx * dx + dy2
+                    if (r2 < 3.6f) {
+                        val step = if (dy > 0f) {
+                            exp(-(r2 * f.sharpness * 0.85f))
+                        } else {
+                            exp(-(r2 * f.sharpness * 0.48f))
+                        }
+                        cachedZ[rowOffset + ix] += f.depth * step
+                    }
+                }
             }
         }
         val dxWorld = worldWidth / (mapWidth - 1)
@@ -269,7 +304,7 @@ class RockSurfaceField(
         return z0 + (z1 - z0) * ty
     }
 
-    private fun rawSurfaceZ(x: Float, y: Float): Float {
+    private fun rawBaseRockZ(x: Float, y: Float): Float {
         val clampedY = y.coerceIn(0f, worldHeight)
         val clampedX = x.coerceIn(-2f, worldWidth + 2f)
 
@@ -299,7 +334,20 @@ class RockSurfaceField(
         // 6. Fine crisp granite relief micro-facets
         z += (valueNoise2D(clampedX * 3.6f + seed, clampedY * 3.9f) - 0.5f) * 0.055f
 
-        // 7. Sculpted natural route rock ledges & protruding edges (blended seamlessly into cliff!)
+        if (clampedY < 0.35f) {
+            val groundT = 1f - (clampedY / 0.35f)
+            z += groundT * groundT * 0.35f
+        }
+
+        return z
+    }
+
+    private fun rawSurfaceZ(x: Float, y: Float): Float {
+        val clampedY = y.coerceIn(0f, worldHeight)
+        val clampedX = x.coerceIn(-2f, worldWidth + 2f)
+        var z = rawBaseRockZ(x, y)
+
+        // Sculpted natural route rock ledges & protruding edges (used only for outer flank queries)
         for (f in sculptedFeatures) {
             val dx = (clampedX - f.x) / f.rx
             val dy = (clampedY - f.y) / f.ry
@@ -314,12 +362,6 @@ class RockSurfaceField(
                 z += f.depth * step
             }
         }
-
-        if (clampedY < 0.35f) {
-            val groundT = 1f - (clampedY / 0.35f)
-            z += groundT * groundT * 0.35f
-        }
-
         return z
     }
 

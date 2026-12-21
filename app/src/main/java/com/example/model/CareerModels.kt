@@ -1,18 +1,30 @@
 package com.example.model
 
+enum class MuscleGroup(
+    val displayName: String,
+    val shortName: String,
+    val description: String
+) {
+    UNTERARM("Unterarm", "UA", "Greifen & Halten an Griffen"),
+    OBERARM("Oberarm", "OA", "Hochziehen & Wegdrücken"),
+    OBERSCHENKEL("Oberschenkel", "OS", "Aufstehen aus der Hocke"),
+    WADEN("Waden", "WD", "Stehen auf kleinen Tritten"),
+    RUMPF("Rumpf", "RU", "Körperspannung im Überhang")
+}
+
 enum class SkillType(
     val displayName: String,
     val shortName: String,
     val description: String
 ) {
-    AUSDAUER("Ausdauer", "AUS", "Längeres Durchhalten ohne Pumpen"),
-    KRAFT("Kraft", "KRF", "Höhere Zugkraft & Muskelmasse"),
-    GELENKIGKEIT("Flexibilität", "FLX", "Größerer Bewegungsumfang & hohe Tritte"),
-    MUT("Mut", "MUT", "Ruhiger Kopf in großen Höhen & Vorstieg"),
-    BALANCE("Balance", "BAL", "Stabilere Körperspannung & Gleichgewicht"),
-    GRIFFKRAFT("Griffkraft", "GRF", "Besserer Halt an kleinen Leisten"),
-    KONZENTRATION("Konzentration", "KON", "Präzisere Züge & schnellere Reaktion"),
-    GEWICHT("Gewicht", "GEW", "Beeinflusst die nötige Halte- & Zugkraft")
+    AUSDAUER("Ausdauer", "AUS", "Puls-Steuerung & Durchhaltevermögen"),
+    KRAFT("Kraft", "KRF", "Gesamtwert aus 5 Muskelgruppen"),
+    GELENKIGKEIT("Flexibilität", "FLX", "Bewegungsumfang & hohe Tritte"),
+    MUT("Mut", "MUT", "Ruhe an Kanten, Runouts & kleinen Tritten"),
+    BALANCE("Balance", "BAL", "Gewichtsverlagerung & Füße entlasten Arme"),
+    GRIFFKRAFT("Griffkraft", "GRF", "Macht kleinere & rutschigere Griffe greifbar"),
+    KONZENTRATION("Konzentration", "KON", "Sauberes, schnelles Greifen & Seilzug"),
+    GEWICHT("Gewicht", "KG", "Masse aus Skelett, Muskeln & Fettpolster")
 }
 
 data class CharacterSkills(
@@ -23,49 +35,181 @@ data class CharacterSkills(
     val balance: Float = 18f,
     val griffkraft: Float = 18f,
     val konzentration: Float = 18f,
-    val gewicht: Float = 26f
+    val gewicht: Float = 72f, // cached kg display value for legacy callers
+    val muskelUnterarm: Float = kraft,
+    val muskelOberarm: Float = kraft,
+    val muskelOberschenkel: Float = kraft,
+    val muskelWaden: Float = kraft,
+    val muskelRumpf: Float = kraft,
+    val fatKg: Float = 8.5f
 ) {
     operator fun get(skill: SkillType): Float = when (skill) {
         SkillType.AUSDAUER -> ausdauer
-        SkillType.KRAFT -> kraft
+        SkillType.KRAFT -> muscleAverage
         SkillType.GELENKIGKEIT -> gelenkigkeit
         SkillType.MUT -> mut
         SkillType.BALANCE -> balance
         SkillType.GRIFFKRAFT -> griffkraft
         SkillType.KONZENTRATION -> konzentration
-        SkillType.GEWICHT -> gewicht
+        SkillType.GEWICHT -> bodyWeightKg()
+    }
+
+    fun getMuscle(group: MuscleGroup): Float = when (group) {
+        MuscleGroup.UNTERARM -> muskelUnterarm
+        MuscleGroup.OBERARM -> muskelOberarm
+        MuscleGroup.OBERSCHENKEL -> muskelOberschenkel
+        MuscleGroup.WADEN -> muskelWaden
+        MuscleGroup.RUMPF -> muskelRumpf
+    }
+
+    val muscleAverage: Float
+        get() = (muskelUnterarm + muskelOberarm + muskelOberschenkel + muskelWaden + muskelRumpf) / 5f
+
+    fun addMuscle(group: MuscleGroup, delta: Float): CharacterSkills {
+        val updated = when (group) {
+            MuscleGroup.UNTERARM -> copy(muskelUnterarm = (muskelUnterarm + delta).coerceIn(5f, 100f))
+            MuscleGroup.OBERARM -> copy(muskelOberarm = (muskelOberarm + delta).coerceIn(5f, 100f))
+            MuscleGroup.OBERSCHENKEL -> copy(muskelOberschenkel = (muskelOberschenkel + delta).coerceIn(5f, 100f))
+            MuscleGroup.WADEN -> copy(muskelWaden = (muskelWaden + delta).coerceIn(5f, 100f))
+            MuscleGroup.RUMPF -> copy(muskelRumpf = (muskelRumpf + delta).coerceIn(5f, 100f))
+        }
+        val avg = updated.muscleAverage
+        return updated.copy(kraft = avg, gewicht = updated.bodyWeightKg())
     }
 
     fun add(skill: SkillType, delta: Float): CharacterSkills = when (skill) {
         SkillType.AUSDAUER -> copy(ausdauer = (ausdauer + delta).coerceIn(5f, 100f))
-        SkillType.KRAFT -> copy(kraft = (kraft + delta).coerceIn(5f, 100f))
+        SkillType.KRAFT -> copy(
+            muskelUnterarm = (muskelUnterarm + delta).coerceIn(5f, 100f),
+            muskelOberarm = (muskelOberarm + delta).coerceIn(5f, 100f),
+            muskelOberschenkel = (muskelOberschenkel + delta).coerceIn(5f, 100f),
+            muskelWaden = (muskelWaden + delta).coerceIn(5f, 100f),
+            muskelRumpf = (muskelRumpf + delta).coerceIn(5f, 100f)
+        ).let { it.copy(kraft = it.muscleAverage, gewicht = it.bodyWeightKg()) }
         SkillType.GELENKIGKEIT -> copy(gelenkigkeit = (gelenkigkeit + delta).coerceIn(5f, 100f))
         SkillType.MUT -> copy(mut = (mut + delta).coerceIn(5f, 100f))
         SkillType.BALANCE -> copy(balance = (balance + delta).coerceIn(5f, 100f))
         SkillType.GRIFFKRAFT -> copy(griffkraft = (griffkraft + delta).coerceIn(5f, 100f))
         SkillType.KONZENTRATION -> copy(konzentration = (konzentration + delta).coerceIn(5f, 100f))
-        SkillType.GEWICHT -> copy(gewicht = (gewicht + delta).coerceIn(10f, 100f))
+        SkillType.GEWICHT -> copy(fatKg = (fatKg + delta).coerceIn(1.5f, 22f)).let { it.copy(gewicht = it.bodyWeightKg()) }
     }
 
     fun addAll(delta: Float): CharacterSkills = copy(
         ausdauer = (ausdauer + delta).coerceIn(5f, 100f),
-        kraft = (kraft + delta).coerceIn(5f, 100f),
+        muskelUnterarm = (muskelUnterarm + delta).coerceIn(5f, 100f),
+        muskelOberarm = (muskelOberarm + delta).coerceIn(5f, 100f),
+        muskelOberschenkel = (muskelOberschenkel + delta).coerceIn(5f, 100f),
+        muskelWaden = (muskelWaden + delta).coerceIn(5f, 100f),
+        muskelRumpf = (muskelRumpf + delta).coerceIn(5f, 100f),
         gelenkigkeit = (gelenkigkeit + delta).coerceIn(5f, 100f),
         mut = (mut + delta).coerceIn(5f, 100f),
         balance = (balance + delta).coerceIn(5f, 100f),
         griffkraft = (griffkraft + delta).coerceIn(5f, 100f),
         konzentration = (konzentration + delta).coerceIn(5f, 100f)
-    )
+    ).let { it.copy(kraft = it.muscleAverage, gewicht = it.bodyWeightKg()) }
+
+    fun adjustFat(deltaKg: Float): CharacterSkills =
+        copy(fatKg = (fatKg + deltaKg).coerceIn(1.5f, 22f)).let { it.copy(gewicht = it.bodyWeightKg()) }
+
+    /**
+     * Realistic body weight in kg derived from skeletal size + earned muscle mass + unused fat reserve.
+     * For an adult (heightScale = 1.0): ~57 kg base skeleton/organs + up to ~9.5 kg muscle + fatKg.
+     */
+    fun bodyWeightKg(heightScale: Float = 1.0f): Float {
+        val hNorm = heightScale.coerceIn(0.58f, 1.14f)
+        val sizeMult = hNorm * hNorm * (0.45f + 0.55f * hNorm)
+        val skeletonKg = 57.0f * sizeMult
+        val muscleMassKg = (muscleAverage / 100f) * 9.5f * sizeMult
+        val scaledFatKg = fatKg * sizeMult
+        return (skeletonKg + muscleMassKg + scaledFatKg).coerceIn(18f, 115f)
+    }
+
+    /** Muscle mass contribution in kg for transparent UI breakdown. */
+    fun muscleMassKg(heightScale: Float = 1.0f): Float {
+        val hNorm = heightScale.coerceIn(0.58f, 1.14f)
+        val sizeMult = hNorm * hNorm * (0.45f + 0.55f * hNorm)
+        return (muscleAverage / 100f) * 9.5f * sizeMult
+    }
+
+    /**
+     * Mild detraining if the player hasn't climbed for more than 7 days.
+     * Physical stats fade slightly faster than mental/technical skills, with a soft floor at 5.
+     */
+    fun applyDetraining(daysSinceLastClimb: Float): CharacterSkills {
+        if (daysSinceLastClimb <= 7f) return this
+        val extraWeeks = ((daysSinceLastClimb - 7f) / 7f).coerceAtMost(12f)
+        val physDrop = extraWeeks * 1.4f
+        val techDrop = extraWeeks * 0.7f
+        val fatGain = extraWeeks * 0.35f
+        return copy(
+            ausdauer = (ausdauer - physDrop * 1.15f).coerceAtLeast(5f),
+            muskelUnterarm = (muskelUnterarm - physDrop).coerceAtLeast(5f),
+            muskelOberarm = (muskelOberarm - physDrop).coerceAtLeast(5f),
+            muskelOberschenkel = (muskelOberschenkel - physDrop * 0.85f).coerceAtLeast(5f),
+            muskelWaden = (muskelWaden - physDrop * 0.85f).coerceAtLeast(5f),
+            muskelRumpf = (muskelRumpf - physDrop * 0.9f).coerceAtLeast(5f),
+            griffkraft = (griffkraft - physDrop * 1.05f).coerceAtLeast(5f),
+            gelenkigkeit = (gelenkigkeit - techDrop * 0.95f).coerceAtLeast(5f),
+            balance = (balance - techDrop * 0.65f).coerceAtLeast(5f),
+            konzentration = (konzentration - techDrop * 0.65f).coerceAtLeast(5f),
+            mut = (mut - techDrop * 0.55f).coerceAtLeast(5f),
+            fatKg = (fatKg + fatGain).coerceAtMost(20f)
+        ).let { it.copy(kraft = it.muscleAverage, gewicht = it.bodyWeightKg()) }
+    }
 
     val average: Float
-        get() = (ausdauer + kraft + gelenkigkeit + mut + balance + griffkraft + konzentration) / 7f
+        get() = (ausdauer + muscleAverage + gelenkigkeit + mut + balance + griffkraft + konzentration) / 7f
 
     val muscleFactor: Float
-        get() = 0.78f + ((kraft + griffkraft) / 200f) * 0.72f
+        get() = 0.78f + ((muscleAverage + griffkraft) / 200f) * 0.72f
 
-    /** Load factor scaling gravity/hold fatigue proportionally to body weight (0.72x light .. 1.44x heavy). */
+    /**
+     * Load factor comparing body weight (skeleton + muscles + unused fat) relative to skeletal frame.
+     * Lean athletic climber ≈ 0.92x, heavy/untrained climber with extra fat ≈ 1.18–1.35x.
+     */
+    fun weightLoadFactorForHeight(heightScale: Float = 1.0f): Float {
+        val hNorm = heightScale.coerceIn(0.58f, 1.14f)
+        val idealRefKg = 68.0f * (hNorm * hNorm * (0.45f + 0.55f * hNorm))
+        return (bodyWeightKg(hNorm) / idealRefKg.coerceAtLeast(16f)).coerceIn(0.76f, 1.44f)
+    }
+
     val weightLoadFactor: Float
-        get() = (0.72f + (gewicht / 100f) * 0.72f).coerceIn(0.72f, 1.44f)
+        get() = weightLoadFactorForHeight(1.0f)
+}
+
+data class TrainingCategoryScore(
+    val id: String,
+    val label: String,
+    val scorePct: Int,
+    val detailText: String,
+    val skillGainLabel: String
+)
+
+data class ClimbTrainingReport(
+    val routeName: String,
+    val grade: String,
+    val isSummit: Boolean,
+    val movementScore: Int,
+    val effortScore: Int,
+    val courageScore: Int,
+    val enduranceScore: Int,
+    val stretchScore: Int,
+    val totalMoves: Int,
+    val dynamicMoves: Int,
+    val maxRunoutMeters: Float,
+    val shakeOuts: Int,
+    val activeClimbSeconds: Float,
+    val skillGains: Map<SkillType, Float>,
+    val categories: List<TrainingCategoryScore>,
+    val muscleGains: Map<MuscleGroup, Float> = emptyMap(),
+    val fatDeltaKg: Float = 0f,
+    val avgHeartRateBpm: Int = 110,
+    val optimalHrSeconds: Float = 0f,
+    val highHrSeconds: Float = 0f
+) {
+    val totalGain: Float get() = skillGains.values.sum() + muscleGains.values.sum()
+    val overallScore: Int get() = ((movementScore + effortScore + courageScore + enduranceScore + stretchScore) / 5f).toInt()
+    val hasEarnedProgress: Boolean get() = totalGain >= 0.05f || fatDeltaKg <= -0.02f
 }
 
 data class CharacterAppearance(
@@ -152,18 +296,36 @@ data class CharacterVisualProfile(
     val lifeStage: LifeStage,
     val appearance: CharacterAppearance,
     val muscleScale: Float,
-    val heightScale: Float
+    val heightScale: Float,
+    val forearmScale: Float = muscleScale,
+    val upperArmScale: Float = muscleScale,
+    val thighScale: Float = muscleScale,
+    val calfScale: Float = muscleScale,
+    val coreScale: Float = muscleScale,
+    val fatScale: Float = 1.0f
 ) {
     companion object {
+        private fun segScale(stageMult: Float, muscleVal: Float, gripBonus: Float = 0f): Float {
+            val m = 0.76f + ((muscleVal + gripBonus) / 100f) * 0.56f
+            return (stageMult * m).coerceIn(0.62f, 1.56f)
+        }
+
         fun from(character: CareerCharacter, stage: LifeStage, skills: CharacterSkills): CharacterVisualProfile {
             val combinedMuscle = (stage.stageMuscleMult * skills.muscleFactor).coerceIn(0.62f, 1.48f)
             val finalHeight = (stage.heightScale * character.appearance.baseHeightFactor).coerceIn(0.58f, 1.14f)
+            val fatScale = (0.94f + (skills.fatKg / 14f) * 0.24f).coerceIn(0.94f, 1.24f)
             return CharacterVisualProfile(
                 characterId = character.id,
                 lifeStage = stage,
                 appearance = character.appearance,
                 muscleScale = combinedMuscle,
-                heightScale = finalHeight
+                heightScale = finalHeight,
+                forearmScale = segScale(stage.stageMuscleMult, skills.muskelUnterarm, skills.griffkraft * 0.18f),
+                upperArmScale = segScale(stage.stageMuscleMult, skills.muskelOberarm),
+                thighScale = segScale(stage.stageMuscleMult, skills.muskelOberschenkel),
+                calfScale = segScale(stage.stageMuscleMult, skills.muskelWaden),
+                coreScale = (segScale(stage.stageMuscleMult, skills.muskelRumpf) * fatScale).coerceIn(0.64f, 1.55f),
+                fatScale = fatScale
             )
         }
     }
@@ -175,40 +337,65 @@ object CareerCatalog {
             id = "anfaenger",
             name = "Anfänger",
             archetype = "Einsteiger",
-            bio = "Alle Skills unter 10 — ideal zum Testen.",
-            baseSkills = CharacterSkills(ausdauer = 6f, kraft = 5f, gelenkigkeit = 7f, mut = 6f, balance = 5f, griffkraft = 4f, konzentration = 6f, gewicht = 8f),
+            bio = "Untrainiert mit kleinem Fettpolster — ideal für den Aufbau.",
+            baseSkills = CharacterSkills(
+                ausdauer = 6f, kraft = 5.6f, gelenkigkeit = 7f, mut = 6f, balance = 5f,
+                griffkraft = 4f, konzentration = 6f, gewicht = 69f,
+                muskelUnterarm = 5f, muskelOberarm = 5f, muskelOberschenkel = 7f, muskelWaden = 6f, muskelRumpf = 5f,
+                fatKg = 11.5f
+            ),
             appearance = CharacterAppearance(0.86f, 0.68f, 0.56f, 0.45f, 0.28f, 0.14f, 0.18f, 0.58f, 0.62f, 0.18f, 0.22f, 0.27f, 0.90f, 0.36f, 0.20f, 0.96f, 0xFF5B8FA8)
         ),
         CareerCharacter(
             id = "profi",
             name = "Profi",
             archetype = "Weltklasse",
-            bio = "Alle Skills über 90 — maximale Leistung.",
-            baseSkills = CharacterSkills(ausdauer = 95f, kraft = 96f, gelenkigkeit = 94f, mut = 97f, balance = 95f, griffkraft = 98f, konzentration = 94f, gewicht = 92f),
+            bio = "Austrainierte Muskeln, minimaler Fettanteil — bereit für UIAA 9+.",
+            baseSkills = CharacterSkills(
+                ausdauer = 95f, kraft = 96f, gelenkigkeit = 94f, mut = 97f, balance = 95f,
+                griffkraft = 98f, konzentration = 94f, gewicht = 68f,
+                muskelUnterarm = 97f, muskelOberarm = 96f, muskelOberschenkel = 94f, muskelWaden = 95f, muskelRumpf = 98f,
+                fatKg = 2.0f
+            ),
             appearance = CharacterAppearance(0.80f, 0.60f, 0.47f, 0.14f, 0.11f, 0.09f, 0.88f, 0.64f, 0.18f, 0.18f, 0.20f, 0.26f, 0.20f, 0.68f, 0.82f, 1.05f, 0xFFE0A32E)
         ),
         CareerCharacter(
             id = "mut_typ",
             name = "Mutig",
             archetype = "Mut-Spezialist",
-            bio = "Durchschnittlich, aber extrem mutig am Fels.",
-            baseSkills = CharacterSkills(ausdauer = 48f, kraft = 49f, gelenkigkeit = 50f, mut = 94f, balance = 50f, griffkraft = 48f, konzentration = 52f, gewicht = 50f),
+            bio = "Durchschnittlich, aber extrem nervenstark über jeder Exe.",
+            baseSkills = CharacterSkills(
+                ausdauer = 48f, kraft = 49f, gelenkigkeit = 50f, mut = 94f, balance = 50f,
+                griffkraft = 48f, konzentration = 52f, gewicht = 68f,
+                muskelUnterarm = 48f, muskelOberarm = 49f, muskelOberschenkel = 50f, muskelWaden = 49f, muskelRumpf = 49f,
+                fatKg = 6.5f
+            ),
             appearance = CharacterAppearance(0.68f, 0.48f, 0.36f, 0.12f, 0.09f, 0.08f, 0.80f, 0.30f, 0.18f, 0.20f, 0.24f, 0.22f, 0.88f, 0.72f, 0.20f, 1.01f, 0xFFCC4D2E)
         ),
         CareerCharacter(
             id = "kraft_typ",
             name = "Kraftpaket",
             archetype = "Kraft-Spezialist",
-            bio = "Durchschnittlich, mit enormer Zugkraft.",
-            baseSkills = CharacterSkills(ausdauer = 50f, kraft = 94f, gelenkigkeit = 48f, mut = 50f, balance = 49f, griffkraft = 54f, konzentration = 48f, gewicht = 52f),
+            bio = "Breite Oberarme & starker Rumpf — etwas schwerer durch Muskelmasse.",
+            baseSkills = CharacterSkills(
+                ausdauer = 50f, kraft = 92f, gelenkigkeit = 48f, mut = 50f, balance = 49f,
+                griffkraft = 54f, konzentration = 48f, gewicht = 71f,
+                muskelUnterarm = 90f, muskelOberarm = 96f, muskelOberschenkel = 88f, muskelWaden = 88f, muskelRumpf = 96f,
+                fatKg = 5.0f
+            ),
             appearance = CharacterAppearance(0.82f, 0.63f, 0.50f, 0.26f, 0.18f, 0.12f, 0.20f, 0.38f, 0.66f, 0.20f, 0.20f, 0.22f, 0.90f, 0.36f, 0.18f, 1.04f, 0xFF3361A8)
         ),
         CareerCharacter(
             id = "flex_typ",
             name = "Gelenkig",
             archetype = "Flexibilitäts-Spezialist",
-            bio = "Durchschnittlich, aber extrem flexibel.",
-            baseSkills = CharacterSkills(ausdauer = 50f, kraft = 48f, gelenkigkeit = 94f, mut = 49f, balance = 52f, griffkraft = 49f, konzentration = 50f, gewicht = 48f),
+            bio = "Leicht & extrem beweglich — glänzt bei hohen Tritten.",
+            baseSkills = CharacterSkills(
+                ausdauer = 50f, kraft = 48f, gelenkigkeit = 94f, mut = 49f, balance = 52f,
+                griffkraft = 49f, konzentration = 50f, gewicht = 65f,
+                muskelUnterarm = 47f, muskelOberarm = 46f, muskelOberschenkel = 51f, muskelWaden = 49f, muskelRumpf = 47f,
+                fatKg = 4.0f
+            ),
             appearance = CharacterAppearance(0.88f, 0.72f, 0.60f, 0.66f, 0.48f, 0.22f, 0.26f, 0.52f, 0.32f, 0.17f, 0.19f, 0.24f, 0.84f, 0.34f, 0.42f, 0.98f, 0xFF428552)
         )
     )

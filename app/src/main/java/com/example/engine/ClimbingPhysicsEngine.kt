@@ -4,19 +4,25 @@ import com.example.engine3d.RockSurfaceField
 import com.example.model.CalloutStyle
 import com.example.model.CharacterSkills
 import com.example.model.ClimbPhase
+import com.example.model.ClimbTrainingReport
 import com.example.model.ClimbingEvent
 import com.example.model.ClimbingRoute
 import com.example.model.EnvironmentTheme
 import com.example.model.FloatingCallout
+import com.example.model.HeartRateZone
 import com.example.model.HoldType
 import com.example.model.LimbState
 import com.example.model.LimbType
+import com.example.model.MuscleFatigue
+import com.example.model.MuscleGroup
 import com.example.model.Particle
 import com.example.model.ParticleKind
 import com.example.model.PhysicsSnapshot
 import com.example.model.QuickdrawBolt
 import com.example.model.RockHold
 import com.example.model.RopeClipState
+import com.example.model.SkillType
+import com.example.model.TrainingCategoryScore
 import com.example.model.Vec2
 import com.example.model.WallAngle
 import com.example.model.solveTwoBoneIKWithPole
@@ -127,6 +133,58 @@ class ClimbingPhysicsEngine(
     private var wallSwingOffset: Float = 0f
     private var hangSwingPhase: Float = 0f
 
+    // Real-time heart rate (puls) & hidden adrenaline / post-fall fear state
+    private var heartRateBpm: Float = 76f
+    private var adrenalineLevel: Float = 0f // hidden internal state merged directly into heart rate & clip tremor
+    private var fearPenalty: Float = 0f     // temporary fear spike after hard lead fall
+    private var muscleForearmEnergy: Float = 100f
+    private var muscleUpperArmEnergy: Float = 100f
+    private var muscleThighEnergy: Float = 100f
+    private var muscleCalfEnergy: Float = 100f
+    private var muscleCoreEnergy: Float = 100f
+
+    // Wind-up tracking for deliberate dynamic moves (dyno auto-release of blocking limb)
+    private var windUpVec: Vec2 = Vec2()
+    private var windUpMs: Long = 0L
+    private var lastDynoPopMs: Long = 0L
+
+    // Real-time training session evaluation counters
+    private var trainTotalMoves: Int = 0
+    private var trainCleanMoves: Int = 0
+    private var trainCleanStreak: Int = 0
+    private var trainMaxCleanStreak: Int = 0
+    private var trainSlipsCount: Int = 0
+    private var trainDynamicMoves: Int = 0
+    private var trainShakeOuts: Int = 0
+    private var trainBoltsClipped: Int = 0
+    private var trainActiveSeconds: Float = 0f
+    private var trainEffortScoreSum: Float = 0f
+    private var trainLowStaminaSeconds: Float = 0f
+    private var trainSteepSeconds: Float = 0f
+    private var trainCourageSeconds: Float = 0f
+    private var trainMaxRunoutMeters: Float = 0f
+    private var trainStretchSeconds: Float = 0f
+    private var trainMaxStretchRatio: Float = 0f
+    private var trainHighStepSeconds: Float = 0f
+    private var trainHrSum: Float = 0f
+    private var trainHrTicks: Int = 0
+    private var trainLowHrSeconds: Float = 0f
+    private var trainOptimalHrSeconds: Float = 0f
+    private var trainHighHrSeconds: Float = 0f
+    private var trainBalanceSeconds: Float = 0f
+    private var trainSmallHoldLoad: Float = 0f
+    private var trainSmallFootSeconds: Float = 0f
+    private var trainOverhangLipSeconds: Float = 0f
+    private var trainLoadForearm: Float = 0f
+    private var trainLoadUpperArm: Float = 0f
+    private var trainLoadThigh: Float = 0f
+    private var trainLoadCalf: Float = 0f
+    private var trainLoadCore: Float = 0f
+    private var trainCalmAfterFallSeconds: Float = 0f
+    private var hadHardFall: Boolean = false
+    private var trainPeakHeightAtFall: Float = 0f
+    private var overcameFallCrux: Boolean = false
+
     companion object {
         // Rigid human climbing proportions (~1.78m athlete) — MAX_*_REACH is strictly <= bone sum!
         const val TORSO_LENGTH = 0.50f
@@ -233,6 +291,52 @@ class ClimbingPhysicsEngine(
         hasPlacedBraceFeet = false
         wallSwingOffset = 0f
         hangSwingPhase = 0f
+        heartRateBpm = 76f
+        adrenalineLevel = 0f
+        fearPenalty = 0f
+        muscleForearmEnergy = 100f
+        muscleUpperArmEnergy = 100f
+        muscleThighEnergy = 100f
+        muscleCalfEnergy = 100f
+        muscleCoreEnergy = 100f
+        windUpVec = Vec2()
+        windUpMs = 0L
+        lastDynoPopMs = 0L
+        trainTotalMoves = 0
+        trainCleanMoves = 0
+        trainCleanStreak = 0
+        trainMaxCleanStreak = 0
+        trainSlipsCount = 0
+        trainDynamicMoves = 0
+        trainShakeOuts = 0
+        trainBoltsClipped = 0
+        trainActiveSeconds = 0f
+        trainEffortScoreSum = 0f
+        trainLowStaminaSeconds = 0f
+        trainSteepSeconds = 0f
+        trainCourageSeconds = 0f
+        trainMaxRunoutMeters = 0f
+        trainStretchSeconds = 0f
+        trainMaxStretchRatio = 0f
+        trainHighStepSeconds = 0f
+        trainHrSum = 0f
+        trainHrTicks = 0
+        trainLowHrSeconds = 0f
+        trainOptimalHrSeconds = 0f
+        trainHighHrSeconds = 0f
+        trainBalanceSeconds = 0f
+        trainSmallHoldLoad = 0f
+        trainSmallFootSeconds = 0f
+        trainOverhangLipSeconds = 0f
+        trainLoadForearm = 0f
+        trainLoadUpperArm = 0f
+        trainLoadThigh = 0f
+        trainLoadCalf = 0f
+        trainLoadCore = 0f
+        trainCalmAfterFallSeconds = 0f
+        hadHardFall = false
+        trainPeakHeightAtFall = 0f
+        overcameFallCrux = false
 
         val hs = this.heightScale
         limbs.clear()
@@ -553,11 +657,18 @@ class ClimbingPhysicsEngine(
     }
 
     private fun computeClipTremorFactor(excludingLimb: LimbType?): Float {
-        val avg = computeSupportingStamina(excludingLimb)
-        val rawTremor = ((100f - avg) / 72f).coerceIn(0f, 1f)
-        // Mut & Konzentration visibly steady the climber's clipping hand!
-        val calmBonus = ((skills.mut * 0.55f + skills.konzentration * 0.45f) / 100f).coerceIn(0f, 1f)
-        return (rawTremor * (1.28f - calmBonus * 0.72f)).coerceIn(0f, 1f)
+        // Clipping tremor is driven directly by hidden adrenaline + forearm fatigue (user spec!)
+        val forearmFatigue = ((100f - muscleForearmEnergy) / 80f).coerceIn(0f, 1f)
+        val limbStam = computeSupportingStamina(excludingLimb)
+        val armFatigue = ((100f - limbStam) / 85f).coerceIn(0f, 1f)
+        val combinedFatigue = maxOf(forearmFatigue, armFatigue * 0.85f)
+        return (combinedFatigue * 0.62f + adrenalineLevel * 0.56f).coerceIn(0f, 1f)
+    }
+
+    private fun currentHrZone(): HeartRateZone = when {
+        heartRateBpm < 118f -> HeartRateZone.LOW
+        heartRateBpm <= 164f -> HeartRateZone.OPTIMAL
+        else -> HeartRateZone.HIGH
     }
 
     fun cancelRopeClip() = synchronized(lock) {
@@ -678,15 +789,59 @@ class ClimbingPhysicsEngine(
         lastJoystickVec = clamped
         activeJoystickVectors[type] = clamped
 
-        // Dynamic climbing move powered strongly by KRAFT relative to GEWICHT
+        // Track deliberate wind-up (pulling opposite/down before flicking up/sideways)
         val flickSpeed = deltaVec.length()
+        if (clamped.length() > 0.30f && flickSpeed < 0.24f) {
+            windUpVec = clamped
+            windUpMs = elapsedMs
+        }
+        val hsNow = heightScale.coerceIn(0.58f, 1.14f)
+        val weightLoad = skills.weightLoadFactorForHeight(hsNow)
+        val hrDragSlowdown = if (heartRateBpm > 166f) 0.80f else 1.0f
+
+        // Dynamic climbing move powered by UPPER ARM / LEG muscles relative to body weight (kg)
         if (flickSpeed > 0.42f && elapsedMs - lastImpulseMs > 380L) {
             val attachedFeetCount = limbs.values.count { !it.type.isHand && it.isAttached }
-            val strengthRatio = ((0.52f + (skills.kraft / 100f) * 1.38f) / skills.weightLoadFactor).coerceIn(0.45f, 1.95f)
-            val drivePower = (if (type.isHand && attachedFeetCount > 0) 2.15f else 1.15f) * strengthRatio
-            val impulse = Vec2(deltaVec.x * drivePower * 0.78f, deltaVec.y * drivePower)
-            pelvisVel += impulse.clampedLength(3.2f)
+            val muscleDrive = if (type.isHand) skills.muskelOberarm else skills.muskelOberschenkel
+            val strengthRatio = ((0.52f + (muscleDrive / 100f) * 1.38f) / weightLoad).coerceIn(0.45f, 1.95f)
+            val drivePower = (if (type.isHand && attachedFeetCount > 0) 2.25f else 1.25f) * strengthRatio * hrDragSlowdown
+            val impulse = Vec2(deltaVec.x * drivePower * 0.80f, deltaVec.y * drivePower)
+            pelvisVel += impulse.clampedLength(3.6f)
             lastImpulseMs = elapsedMs
+            trainDynamicMoves++
+            if (type.isHand) trainLoadUpperArm += 0.9f else trainLoadThigh += 0.8f
+        }
+
+        // Deliberate wind-up Dyno: swift opposing flick releases the blocking foot/hand automatically!
+        val hasWindUp = elapsedMs - windUpMs in 60L..850L && windUpVec.length() > 0.28f
+        val opposingDot = windUpVec.x * clamped.x + windUpVec.y * clamped.y
+        if (
+            !isStandingOnGround &&
+            holdingRopeLimb != type &&
+            flickSpeed > 0.56f &&
+            (hasWindUp && opposingDot < 0.15f) &&
+            elapsedMs - lastDynoPopMs > 520L
+        ) {
+            val attachedList = limbs.values.filter { it.type != type && it.isAttached }
+            if (attachedList.size >= 2) {
+                val blocker = if (type.isHand) {
+                    // Pop the lowest/most stretched foot blocking the upward dynamic lunge
+                    attachedList.filter { !it.type.isHand }.minByOrNull { it.position.y }
+                } else {
+                    // Pop the opposite low hand/foot if doing a big dynamic foot swing
+                    attachedList.minByOrNull { it.position.y }
+                }
+                if (blocker != null) {
+                    limbs[blocker.type] = blocker.copy(attachedHoldId = null, isSmearing = false)
+                    val popPower = (0.58f + (skills.muskelOberarm * 0.5f + skills.muskelOberschenkel * 0.5f) / 100f * 0.72f) / weightLoad
+                    pelvisVel += Vec2(deltaVec.x * 1.4f, deltaVec.y.coerceAtLeast(0.45f) * 2.2f) * popPower * hrDragSlowdown
+                    lastDynoPopMs = elapsedMs
+                    spawnChalkBurst(blocker.position, 4, 0.7f)
+                    addCallout("Schwung! Dynamisch gelöst", pelvis + Vec2(0f, 0.55f), CalloutStyle.GOLD)
+                    trainDynamicMoves++
+                    trainLoadCore += 0.75f
+                }
+            }
         }
 
         val isClippingWithThisHand = holdingRopeLimb == type && type.isHand && hasClippingUI && hasRope
@@ -961,12 +1116,19 @@ class ClimbingPhysicsEngine(
         }
     }
 
-    private fun evaluateEffectiveGrip(rawGrip: Float): Float {
-        // Griffkraft + Konzentration yield dramatically better purchase on small crimps & slopers!
-        val gSkill = (skills.griffkraft / 100f).coerceIn(0f, 1f)
-        val focusSkill = (skills.konzentration / 100f).coerceIn(0f, 1f)
-        val bonus = gSkill * 0.58f + focusSkill * 0.10f
-        return (rawGrip + bonus * (1f - rawGrip)).coerceIn(0.10f, 1.0f)
+    private fun evaluateEffectiveGrip(rawGrip: Float, isHand: Boolean = true): Float {
+        return if (isHand) {
+            // Griffkraft specifically makes smaller & slipperier HAND holds grabbable/holdable
+            val gSkill = (skills.griffkraft / 100f).coerceIn(0f, 1f)
+            val bonus = gSkill * 0.42f
+            (rawGrip + bonus * (1f - rawGrip)).coerceIn(0.08f, 1.0f)
+        } else {
+            // Feet NEVER benefit from finger Griffkraft — they rely on Waden + Balance!
+            val calfSkill = (skills.muskelWaden / 100f).coerceIn(0f, 1f)
+            val balSkill = (skills.balance / 100f).coerceIn(0f, 1f)
+            val bonus = calfSkill * 0.16f + balSkill * 0.18f
+            (rawGrip + bonus * (1f - rawGrip)).coerceIn(0.10f, 1.0f)
+        }
     }
 
     fun onJoystickRelease(type: LimbType) = synchronized(lock) {
@@ -1021,6 +1183,7 @@ class ClimbingPhysicsEngine(
                 val distWrong = wrongHold?.position?.distanceTo(current.position) ?: 99f
                 if (wrongHold != null && distWrong < 0.24f && distWrong + 0.04f < distValid) {
                     addCallout("Falsche Farbe! Zurück zur Exe", current.position + Vec2(0f, 0.35f), CalloutStyle.WARNING)
+                    trainCleanStreak = 0
                     pendingEvents += ClimbingEvent.LimbSlipped(type)
                     if (hasRope && highestClippedBolt() != null) {
                         resumeFromLastBolt()
@@ -1032,11 +1195,23 @@ class ClimbingPhysicsEngine(
                 }
             }
 
-            // Tight precision hold hit radius indoors (0.28m)
-            if (nearestValid != null && distValid <= 0.28f) {
+            // Precision hold hit radius indoors scaled by Konzentration & high redline pulse
+            val focusNorm = (skills.konzentration / 100f).coerceIn(0f, 1f)
+            val hrFocusPenalty = if (currentHrZone() == HeartRateZone.HIGH) (1f - focusNorm * 0.6f) * 0.055f else 0f
+            val indoorRadius = (0.24f + focusNorm * 0.08f - hrFocusPenalty).coerceIn(0.20f, 0.34f)
+            if (nearestValid != null && distValid <= indoorRadius) {
                 val rawGrip = nearestValid.type.gripFor(type.isHand)
                 val boostMult = if (current.shakeBoostTimer > 0f) 1.24f else 1f
-                val effGrip = (evaluateEffectiveGrip(rawGrip) * boostMult).coerceIn(0.14f, 1.15f)
+                val effGrip = (evaluateEffectiveGrip(rawGrip, type.isHand) * boostMult).coerceIn(0.14f, 1.15f)
+                val minHandGrab = 0.42f - (skills.griffkraft / 100f) * 0.28f
+                if (type.isHand && effGrip < minHandGrab) {
+                    limbs[type] = current.copy(attachedHoldId = null, isSmearing = false, isDragging = false, gripQuality = effGrip)
+                    trainSlipsCount++
+                    trainCleanStreak = 0
+                    addCallout("Griffkraft reicht nicht!", nearestValid.position + Vec2(0f, 0.26f), CalloutStyle.WARNING)
+                    pendingEvents += ClimbingEvent.LimbSlipped(type)
+                    return@synchronized
+                }
                 limbs[type] = current.copy(
                     position = clampToAnatomy(type, nearestValid.position),
                     attachedHoldId = nearestValid.id,
@@ -1045,11 +1220,20 @@ class ClimbingPhysicsEngine(
                     gripQuality = effGrip
                 )
                 spawnChalkBurst(nearestValid.position, 5, 0.8f)
+                trainTotalMoves++
+                if (effGrip >= 0.60f) {
+                    trainCleanMoves++
+                    trainCleanStreak++
+                } else {
+                    trainCleanStreak = 0
+                }
+                if (type.isHand && rawGrip < 0.56f) trainSmallHoldLoad += 0.6f
+                if (!type.isHand && rawGrip < 0.48f) trainSmallFootSeconds += 0.5f
                 pendingEvents += ClimbingEvent.HoldGrabbed(type, nearestValid.type)
                 return@synchronized
             } else if (!type.isHand) {
-                // Feet can smear cautiously against textured indoor wall panels using climbing rubber
-                val effGrip = evaluateEffectiveGrip(0.38f)
+                // Feet can smear cautiously against textured indoor wall panels using Waden + Balance (NOT Griffkraft)
+                val effGrip = evaluateEffectiveGrip(0.38f, isHand = false)
                 limbs[type] = current.copy(
                     position = clampToAnatomy(type, current.position),
                     attachedHoldId = null,
@@ -1069,7 +1253,7 @@ class ClimbingPhysicsEngine(
                 )
                 if (edgeHit != null && edgeHit.angleDeg < 120) {
                     val boostMult = if (current.shakeBoostTimer > 0f) 1.24f else 1f
-                    val effGrip = (evaluateEffectiveGrip(edgeHit.grip) * boostMult).coerceIn(0.14f, 1.15f)
+                    val effGrip = (evaluateEffectiveGrip(edgeHit.grip, isHand = true) * boostMult).coerceIn(0.14f, 1.15f)
                     limbs[type] = current.copy(
                         position = clampToAnatomy(type, edgeHit.edgePos),
                         attachedHoldId = "edge_${edgeHit.angleDeg}",
@@ -1078,29 +1262,36 @@ class ClimbingPhysicsEngine(
                         gripQuality = effGrip
                     )
                     spawnChalkBurst(edgeHit.edgePos, 4, 0.65f)
+                    trainTotalMoves++
+                    trainCleanMoves++
+                    trainCleanStreak++
+                    if (edgeHit.grip < 0.56f) trainSmallHoldLoad += 0.6f
                     addCallout("Kante ${edgeHit.angleDeg}°", edgeHit.edgePos + Vec2(0f, 0.24f), CalloutStyle.POSITIVE)
                     pendingEvents += ClimbingEvent.HoldGrabbed(type, HoldType.CRIMP)
                     return@synchronized
                 }
                 // Bare wall panels (>= 120°) cannot be grabbed by hands!
                 limbs[type] = current.copy(attachedHoldId = null, isSmearing = false, isDragging = false)
+                trainSlipsCount++
+                trainCleanStreak = 0
                 addCallout("Kein Halt! Griff oder Kante < 120°", current.position + Vec2(0f, 0.28f), CalloutStyle.WARNING)
                 pendingEvents += ClimbingEvent.LimbSlipped(type)
                 return@synchronized
             }
         }
 
-        // Outdoor precision directional grip evaluation (Konzentration widens subtle magnet settle radius!)
+        // Outdoor precision directional grip evaluation (Konzentration widens subtle magnet settle radius; redline pulse narrows it!)
         val focusNorm = (skills.konzentration / 100f).coerceIn(0f, 1f)
+        val hrFocusPenalty = if (currentHrZone() == HeartRateZone.HIGH) (1f - focusNorm * 0.6f) * 0.055f else 0f
         val beginnerBonusRadius = if (route.difficultyLevel <= 2) 0.10f else 0f
-        val settleRadius = (0.06f + focusNorm * 0.14f + beginnerBonusRadius).coerceIn(0.06f, 0.28f)
+        val settleRadius = (0.06f + focusNorm * 0.14f + beginnerBonusRadius - hrFocusPenalty).coerceIn(0.05f, 0.28f)
         val settledRaw = rockSurface.settleOnNearestFeature(current.position, radius = settleRadius)
         val settledPos = clampToAnatomy(type, settledRaw)
         val forceDir = computeLimbForceOnRockDir(settledPos, type.isHand)
         val dirGrip = rockSurface.sampleDirectionalGrip(settledPos.x, settledPos.y, forceDir, type.isHand)
         val sample = rockSurface.sampleSurface(settledPos.x, settledPos.y)
         val boostMult = if (current.shakeBoostTimer > 0f) 1.24f else 1f
-        val effectiveGrip = (evaluateEffectiveGrip(dirGrip.grip) * boostMult).coerceIn(0f, 1.15f)
+        val effectiveGrip = (evaluateEffectiveGrip(dirGrip.grip, type.isHand) * boostMult).coerceIn(0f, 1.15f)
 
         // Spots with too little directional grip or too small surface area CANNOT be grabbed!
         // Also when swinging far out from an extreme overhang, wait until the pendulum brings you close enough!
@@ -1116,7 +1307,13 @@ class ClimbingPhysicsEngine(
             return@synchronized
         }
 
-        if (!dirGrip.canGrab) {
+        val minHandGrabThreshold = 0.42f - (skills.griffkraft / 100f) * 0.28f
+        val holdSlipReject = type.isHand && dirGrip.canGrab && effectiveGrip < minHandGrabThreshold
+        val effMutNow = (skills.mut - fearPenalty * 25f).coerceIn(0f, 100f)
+        val courageFootSlip = !type.isHand && current.position.y > GROUND_FLOOR_Y + 0.18f &&
+            dirGrip.sizeFactor < 0.42f && effMutNow < 30f && effectiveGrip < 0.56f
+
+        if (!dirGrip.canGrab || holdSlipReject || courageFootSlip) {
             limbs[type] = current.copy(
                 position = settledPos,
                 attachedHoldId = null,
@@ -1125,7 +1322,14 @@ class ClimbingPhysicsEngine(
                 gripQuality = effectiveGrip
             )
             spawnChalkBurst(settledPos, 2, 0.4f)
-            addCallout(dirGrip.featureName, settledPos + Vec2(0f, 0.26f), CalloutStyle.WARNING)
+            trainSlipsCount++
+            trainCleanStreak = 0
+            val slipMsg = when {
+                holdSlipReject -> "Griffkraft reicht nicht!"
+                courageFootSlip -> "Kleiner Tritt — mehr Mut!"
+                else -> dirGrip.featureName
+            }
+            addCallout(slipMsg, settledPos + Vec2(0f, 0.26f), CalloutStyle.WARNING)
             pendingEvents += ClimbingEvent.LimbSlipped(type)
             return@synchronized
         }
@@ -1178,6 +1382,14 @@ class ClimbingPhysicsEngine(
             dirGrip.grip >= 0.54f -> HoldType.CRIMP
             else -> HoldType.SLOPER
         }
+        trainTotalMoves++
+        if (effectiveGrip >= 0.62f || isStrongFeature) {
+            trainCleanMoves++
+            trainCleanStreak++
+        } else {
+            trainCleanStreak = 0
+        }
+        if (type.isHand && dirGrip.grip < 0.56f) trainSmallHoldLoad += 0.6f
         pendingEvents += ClimbingEvent.HoldGrabbed(type, if (isStrongFeature) mappedType else null)
     }
 
@@ -1199,6 +1411,7 @@ class ClimbingPhysicsEngine(
 
         spawnChalkBurst(current.position, 6, 1.0f)
         if (!wasShaking) {
+            trainShakeOuts++
             addCallout(if (type.isHand) "Ausgeschüttelt" else "Entlastet", current.position + Vec2(0f, 0.34f), CalloutStyle.GOLD)
             pendingEvents += ClimbingEvent.ShakeStarted(type)
         }
@@ -1328,13 +1541,15 @@ class ClimbingPhysicsEngine(
             val ls = limbs[dl] ?: continue
             if (!ls.isDragging) continue
             val isClippingHand = holdingRopeLimb == dl
+            val hrPenalty = if (heartRateBpm > 168f) 0.78f else 1.0f
             val baseSpeed = if (isClippingHand) 32.0f else 38.0f
+            // Konzentration drives fast, crisp hand placement AND fast rope grabbing!
             val skillSpeed = if (isClippingHand) {
-                (skills.konzentration / 100f) * 8.0f
+                (skills.konzentration / 100f) * 14.0f
             } else {
-                (skills.kraft / 100f) * 12.0f + (skills.gelenkigkeit / 100f) * 8.0f
+                (skills.konzentration / 100f) * 12.0f
             }
-            val agilitySpeed = baseSpeed + skillSpeed
+            val agilitySpeed = (baseSpeed + skillSpeed) * hrPenalty
             val alpha = 1f - kotlin.math.exp((-agilitySpeed * dt).toDouble()).toFloat()
             val nextPos = clampToAnatomy(dl, ls.position.lerp(target, alpha), isClippingHand = isClippingHand)
             limbs[dl] = ls.copy(position = nextPos)
@@ -1452,9 +1667,10 @@ class ClimbingPhysicsEngine(
         }
 
         val balanceNorm = (skills.balance / 100f).coerceIn(0f, 1f)
-        val flexNorm = (skills.gelenkigkeit / 100f).coerceIn(0f, 1f)
-        val targetTension = (footFactor * (0.56f + avgStamina * 0.34f + balanceNorm * 0.20f + flexNorm * 0.10f) / angle.gravityOutwardFactor.coerceAtLeast(0.85f))
-            .coerceIn(0.45f, 1.0f)
+        val coreNorm = (skills.muskelRumpf / 100f).coerceIn(0f, 1f)
+        // Core tension comes from Rumpf muscles + Balance (not Flexibilität!)
+        val targetTension = (footFactor * (0.50f + avgStamina * 0.28f + coreNorm * 0.30f + balanceNorm * 0.14f) / angle.gravityOutwardFactor.coerceAtLeast(0.85f))
+            .coerceIn(0.42f, 1.0f)
         coreTension += (targetTension - coreTension) * (dt * 6.0f).coerceAtMost(1f)
 
         val shouldFall = attachedLimbs.size < 2 ||
@@ -1468,13 +1684,18 @@ class ClimbingPhysicsEngine(
         var desiredPelvis = computeEquilibriumPelvis(attachedHands, attachedFeet, angle)
         dragLimb?.let { dl ->
             val jv = activeJoystickVectors[dl] ?: Vec2()
-            val leanScale = 0.14f + flexNorm * 0.08f
+            // Balance lets you safely lean sideways & forward/back to shift center of gravity!
+            val leanScale = 0.12f + balanceNorm * 0.14f
             desiredPelvis += Vec2(jv.x * leanScale, jv.y * leanScale)
         }
 
-        // Kraft strongly drives hip-lifting responsiveness & pull speed!
-        val strengthToWeight = ((0.56f + (skills.kraft / 100f) * 1.34f) / skills.weightLoadFactor).coerceIn(0.46f, 1.86f)
-        val stiffness = (if (attachedLimbs.size >= 3) 36f else 26f) * (0.76f + coreTension * 0.34f) * strengthToWeight
+        // Upper-arm & thigh strength relative to real body weight (kg) drives hip-lifting responsiveness
+        val hsNow = heightScale.coerceIn(0.58f, 1.14f)
+        val weightLoad = skills.weightLoadFactorForHeight(hsNow)
+        val liftMuscle = skills.muskelOberschenkel * 0.55f + skills.muskelOberarm * 0.45f
+        val hrStiffMult = if (heartRateBpm > 168f) 0.84f else 1.0f
+        val strengthToWeight = ((0.56f + (liftMuscle / 100f) * 1.34f) / weightLoad).coerceIn(0.46f, 1.86f)
+        val stiffness = (if (attachedLimbs.size >= 3) 36f else 26f) * (0.76f + coreTension * 0.34f) * strengthToWeight * hrStiffMult
         val damping = if (attachedLimbs.size >= 3) 10.5f else 8.2f
         val accel = (desiredPelvis - pelvis) * stiffness - pelvisVel * damping
         pelvisVel += accel * dt
@@ -1500,6 +1721,7 @@ class ClimbingPhysicsEngine(
         enforceRigidBoneConstraints()
 
         updateLoadAndFatigue(dt, angle, chestSample.slopeDegrees, attachedHands, attachedFeet)
+        recordTrainingTelemetry(dt, angle, chestSample.slopeDegrees, avgStamina, attachedLimbs)
 
         // Top-Rope requires holding the top hold for 1.0 full second;
         // Level 2 Cove requires reaching the RIGHT-HAND top rock plateau before cheering & jumping;
@@ -1699,21 +1921,31 @@ class ClimbingPhysicsEngine(
                     val restBonus = 0.80f + (skills.ausdauer / 100f) * 0.90f
                     newStamina = (newStamina + 5.6f * restBonus * dt).coerceAtMost(100f)
                 } else {
-                    // Strongly differentiated skill multipliers for Ausdauer, Balance, Mut, Kraft & Griffkraft!
-                    val enduranceFactor = (1.44f - (skills.ausdauer / 100f) * 1.02f).coerceIn(0.42f, 1.44f)
+                    // Balance actively relieves hands/forearms by transferring load onto secure feet!
+                    val balNorm = (skills.balance / 100f).coerceIn(0f, 1f)
+                    val enduranceFactor = (1.42f - (skills.ausdauer / 100f) * 0.96f).coerceIn(0.46f, 1.42f)
                     val balancePenalty = if (attachedHands.size + attachedFeet.size < 4) {
-                        (1.48f - (skills.balance / 100f) * 0.58f).coerceIn(0.90f, 1.48f)
+                        (1.44f - balNorm * 0.56f).coerceIn(0.88f, 1.44f)
                     } else 1.0f
+                    val balanceArmRelief = if (type.isHand && attachedFeet.isNotEmpty()) (1.0f - balNorm * 0.30f) else 1.0f
+                    // Fixed Top-Rope bug: runoutM ONLY applies on lead climbs (!isTopRope) or unroped climbing!
                     val lastBoltY = highestClippedBolt()?.y ?: 0.5f
-                    val runoutM = (pelvis.y - lastBoltY).coerceAtLeast(0f)
-                    val exposurePenalty = if (hasRope && runoutM > 1.6f) (runoutM - 1.6f) * 0.14f else 0f
+                    val runoutM = if (hasRope && !isTopRope) (pelvis.y - lastBoltY).coerceAtLeast(0f) else 0f
+                    val exposurePenalty = if (runoutM > 1.6f) (runoutM - 1.6f) * 0.14f else 0f
+                    val effectiveMut = (skills.mut - fearPenalty * 25f).coerceIn(0f, 100f)
                     val courageMult = if (angle.ordinal >= WallAngle.STEEP.ordinal || exposurePenalty > 0f) {
-                        ((1.34f + exposurePenalty) - (skills.mut / 100f) * 0.68f).coerceIn(0.68f, 1.55f)
+                        ((1.30f + exposurePenalty) - (effectiveMut / 100f) * 0.62f).coerceIn(0.68f, 1.55f)
                     } else 1.0f
-                    val evalGrip = evaluateEffectiveGrip(gripQuality)
+                    val evalGrip = evaluateEffectiveGrip(gripQuality, type.isHand)
                     val baseDrain = ((1.15f - evalGrip) * 16.5f).coerceIn(1.8f, 18.0f)
-                    val strengthRelief = (1.26f - (skills.kraft / 100f) * 0.52f).coerceIn(0.74f, 1.26f)
-                    val effectiveLoad = (load * 2.15f * skills.weightLoadFactor * strengthRelief).coerceIn(0.24f, 3.0f)
+                    val muscleForLimb = if (type.isHand) {
+                        skills.muskelUnterarm * 0.60f + skills.muskelOberarm * 0.40f
+                    } else {
+                        skills.muskelWaden * 0.55f + skills.muskelOberschenkel * 0.45f
+                    }
+                    val strengthRelief = (1.28f - (muscleForLimb / 100f) * 0.54f).coerceIn(0.74f, 1.28f)
+                    val weightLoad = skills.weightLoadFactorForHeight(heightScale.coerceIn(0.58f, 1.14f))
+                    val effectiveLoad = (load * 2.15f * weightLoad * strengthRelief * balanceArmRelief).coerceIn(0.24f, 3.0f)
                     val drain = baseDrain * effectiveLoad * angle.fatigueMultiplier *
                         slopePenalty * 0.38f * boostFactor * highFootBonus *
                         enduranceFactor * balancePenalty * courageMult
@@ -1788,6 +2020,18 @@ class ClimbingPhysicsEngine(
         }
         val zone = route.zoneAt(pelvis.y)
         wallSwingOffset = if (zone.angle.ordinal >= WallAngle.OVERHANG.ordinal) zone.overhangDepth * 0.65f + 0.16f else 0.10f
+        // Hard lead fall causes temporary fear/adrenaline spike for the rest of the route
+        if (hasRope && !isTopRope) {
+            val boltY = highestClippedBolt()?.y ?: 0.5f
+            val fallAboveBolt = (pelvis.y - boltY).coerceAtLeast(0f)
+            if (fallAboveBolt > 1.35f) {
+                hadHardFall = true
+                trainPeakHeightAtFall = maxOf(trainPeakHeightAtFall, pelvis.y)
+                fearPenalty = (fearPenalty + (fallAboveBolt * 0.16f).coerceIn(0.18f, 0.55f)).coerceAtMost(0.85f)
+                adrenalineLevel = (adrenalineLevel + 0.38f).coerceAtMost(1.0f)
+            }
+        }
+
         screenShake = 0.85f
         addCallout("Sturz", pelvis + Vec2(0f, 0.7f), CalloutStyle.WARNING)
         pendingEvents += ClimbingEvent.FallStarted
@@ -1890,9 +2134,332 @@ class ClimbingPhysicsEngine(
             addCallout("TOP!", bolt.position + Vec2(0f, 0.45f), CalloutStyle.GOLD)
             pendingEvents += ClimbingEvent.SummitReached
         } else {
+            trainBoltsClipped++
             addCallout("Klick! Exe geklippt", bolt.position + Vec2(0f, 0.35f), CalloutStyle.POSITIVE)
         }
     }
+
+    private fun recordTrainingTelemetry(
+        dt: Float,
+        angle: WallAngle,
+        localSlopeDeg: Int,
+        avgStaminaNorm: Float,
+        attachedLimbs: List<LimbState>
+    ) {
+        val isMoving = dragLimb != null || pelvisVel.length() > 0.08f
+        val attachedHands = attachedLimbs.filter { it.type.isHand }
+        val attachedFeet = attachedLimbs.filter { !it.type.isHand }
+        val hs = heightScale.coerceIn(0.58f, 1.14f)
+        val weightLoad = skills.weightLoadFactorForHeight(hs)
+
+        // Check if climber overcame the hard passage after a fall
+        if (hadHardFall) {
+            trainCalmAfterFallSeconds += dt
+            if (trainCalmAfterFallSeconds > 6f) {
+                fearPenalty = (fearPenalty - dt * 0.035f).coerceAtLeast(0f)
+            }
+            if (pelvis.y > trainPeakHeightAtFall + 0.9f) {
+                overcameFallCrux = true
+            }
+        }
+
+        // Fixed Top-Rope bug: runout only counts on lead (!isTopRope) or unroped climbing!
+        val lastBoltY = highestClippedBolt()?.y ?: 0.5f
+        val runoutM = if (hasRope && !isTopRope) (pelvis.y - lastBoltY).coerceAtLeast(0f) else 0f
+        if (runoutM > trainMaxRunoutMeters) trainMaxRunoutMeters = runoutM
+        val isOverhangLip = angle.ordinal >= WallAngle.OVERHANG.ordinal && localSlopeDeg in 90..118
+        val isTinyFoot = attachedFeet.any { it.gripQuality < 0.48f }
+        val isExposed = runoutM > 1.35f ||
+            isOverhangLip ||
+            (!hasRope && pelvis.y > 2.0f) ||
+            (isTinyFoot && angle.ordinal >= WallAngle.VERTICAL.ordinal)
+        if (isExposed) trainCourageSeconds += dt
+        if (isOverhangLip) trainOverhangLipSeconds += dt
+        if (isTinyFoot) trainSmallFootSeconds += dt
+
+        // Hidden adrenaline (merged directly into heart rate & clip tremor — never shown separately!)
+        val mutNorm = (skills.mut / 100f).coerceIn(0f, 1f)
+        val targetAdrenaline = (
+            ((runoutM - 0.8f).coerceAtLeast(0f) / 3.0f) * 0.52f +
+                (if (!hasRope && pelvis.y > 1.8f) 0.34f else 0f) +
+                (if (isOverhangLip) 0.22f else 0f) +
+                (if (isTinyFoot) 0.14f else 0f) +
+                fearPenalty * 0.55f
+            ) * (1.28f - mutNorm * 0.72f)
+        val adrRate = if (targetAdrenaline > adrenalineLevel) 1.4f else 0.48f
+        adrenalineLevel += (targetAdrenaline.coerceIn(0f, 1f) - adrenalineLevel) * (dt * adrRate).coerceAtMost(1f)
+
+        // Compute per-muscle-group energy drain/recovery & track real training load per muscle!
+        val isShakingAny = limbs.values.any { it.isShaking }
+        val handGripAvg = if (attachedHands.isEmpty()) 1f else attachedHands.map { it.gripQuality }.average().toFloat()
+        val footGripAvg = if (attachedFeet.isEmpty()) 1f else attachedFeet.map { it.gripQuality }.average().toFloat()
+        val highStepActive = attachedFeet.any { it.position.y >= pelvis.y - 0.54f * hs }
+
+        val forearmLoad = if (attachedHands.isNotEmpty()) ((1.1f - handGripAvg) * 1.4f + 0.35f) * angle.handLoadBias * weightLoad else 0f
+        val upperArmLoad = if (attachedHands.isNotEmpty()) ((if (isMoving) 1.1f else 0.55f) * angle.fatigueMultiplier * weightLoad) else 0f
+        val thighLoad = if (attachedFeet.isNotEmpty()) ((if (highStepActive) 1.3f else 0.55f) * (if (isMoving) 1.25f else 0.55f) * weightLoad) else 0f
+        val calfLoad = if (attachedFeet.isNotEmpty()) ((1.05f - footGripAvg) * 1.55f + 0.25f) * weightLoad else 0f
+        val coreLoad = if (attachedLimbs.size < 4 || angle.ordinal >= WallAngle.STEEP.ordinal) {
+            (angle.gravityOutwardFactor * (if (attachedLimbs.size < 4) 1.15f else 0.65f) * weightLoad)
+        } else 0.15f
+
+        val uaRel = 1.25f - (skills.muskelUnterarm / 100f) * 0.55f
+        val oaRel = 1.25f - (skills.muskelOberarm / 100f) * 0.55f
+        val osRel = 1.25f - (skills.muskelOberschenkel / 100f) * 0.55f
+        val wdRel = 1.25f - (skills.muskelWaden / 100f) * 0.55f
+        val ruRel = 1.25f - (skills.muskelRumpf / 100f) * 0.55f
+        val recBoost = (0.76f + (skills.ausdauer / 100f) * 0.70f) * (if (isShakingAny) 2.2f else 1.0f)
+
+        muscleForearmEnergy = if (forearmLoad > 0.25f && !isShakingAny) (muscleForearmEnergy - forearmLoad * uaRel * 3.1f * dt).coerceIn(0f, 100f) else (muscleForearmEnergy + 5.5f * recBoost * dt).coerceIn(0f, 100f)
+        muscleUpperArmEnergy = if (upperArmLoad > 0.35f && !isShakingAny) (muscleUpperArmEnergy - upperArmLoad * oaRel * 2.5f * dt).coerceIn(0f, 100f) else (muscleUpperArmEnergy + 5.0f * recBoost * dt).coerceIn(0f, 100f)
+        muscleThighEnergy = if (thighLoad > 0.45f) (muscleThighEnergy - thighLoad * osRel * 2.0f * dt).coerceIn(0f, 100f) else (muscleThighEnergy + 5.2f * recBoost * dt).coerceIn(0f, 100f)
+        muscleCalfEnergy = if (calfLoad > 0.35f) (muscleCalfEnergy - calfLoad * wdRel * 2.4f * dt).coerceIn(0f, 100f) else (muscleCalfEnergy + 5.0f * recBoost * dt).coerceIn(0f, 100f)
+        muscleCoreEnergy = if (coreLoad > 0.40f) (muscleCoreEnergy - coreLoad * ruRel * 2.3f * dt).coerceIn(0f, 100f) else (muscleCoreEnergy + 5.4f * recBoost * dt).coerceIn(0f, 100f)
+
+        trainLoadForearm += forearmLoad * dt
+        trainLoadUpperArm += upperArmLoad * dt
+        trainLoadThigh += thighLoad * dt
+        trainLoadCalf += calfLoad * dt
+        trainLoadCore += coreLoad * dt
+        if (attachedHands.any { it.gripQuality < 0.54f }) trainSmallHoldLoad += dt * 0.45f
+
+        // Heart rate (Puls) from total muscular work + weight + steepness + hidden adrenaline vs Ausdauer!
+        val enduranceNorm = (skills.ausdauer / 100f).coerceIn(0f, 1f)
+        val totalMuscleWork = (forearmLoad + upperArmLoad + thighLoad + calfLoad + coreLoad) * 0.24f
+        val moveBump = if (isMoving) 0.30f else 0.0f
+        val restDrop = if (isShakingAny || isStandingOnGround) -0.45f else 0f
+        val targetHr = 74f + (
+            (totalMuscleWork + moveBump) * (1.38f - enduranceNorm * 0.62f) * weightLoad * 66f +
+                adrenalineLevel * 38f +
+                restDrop * 48f
+            )
+        val hrRate = if (targetHr > heartRateBpm) 0.65f else 0.42f * (0.8f + enduranceNorm * 0.6f)
+        heartRateBpm = (heartRateBpm + (targetHr.coerceIn(66f, 198f) - heartRateBpm) * (dt * hrRate).coerceAtMost(1f)).coerceIn(66f, 198f)
+
+        trainHrSum += heartRateBpm
+        trainHrTicks++
+        when (currentHrZone()) {
+            HeartRateZone.LOW -> trainLowHrSeconds += dt
+            HeartRateZone.OPTIMAL -> trainOptimalHrSeconds += dt
+            HeartRateZone.HIGH -> trainHighHrSeconds += dt
+        }
+
+        // Only count real climbing time when actually moving or working under load (no idle ledge farming!)
+        if (isMoving || forearmLoad > 0.3f || angle.ordinal >= WallAngle.STEEP.ordinal) {
+            trainActiveSeconds += dt
+        }
+        val slopeFactor = ((localSlopeDeg - 70f) / 45f).coerceIn(0.45f, 1.9f)
+        val effortTick = (angle.fatigueMultiplier * slopeFactor * (1.28f - avgStaminaNorm * 0.55f)).coerceIn(0.3f, 2.8f)
+        trainEffortScoreSum += effortTick * dt
+        if (avgStaminaNorm < 0.58f) trainLowStaminaSeconds += dt
+        if (angle.ordinal >= WallAngle.STEEP.ordinal || localSlopeDeg >= 98) trainSteepSeconds += dt
+
+        // Balance training time: controlled 2-/3-point moves or slab balance (NOT idle 4-point rest)
+        if ((attachedLimbs.size in 2..3 && !isShakingAny) || (angle == WallAngle.SLAB && isMoving)) {
+            trainBalanceSeconds += dt
+        }
+
+        // Dehnung / Flexibility relative to the climber's OWN personal flexibility limit (not idle hanging!)
+        val flexNorm = (skills.gelenkigkeit / 100f).coerceIn(0f, 1f)
+        val personalMaxHighStep = (-0.26f + flexNorm * 0.46f) * hs
+        val maxLeg = (LEG_UPPER_LEN + LEG_LOWER_LEN) * hs
+        var frameMaxStretch = 0f
+        var nearPersonalLimit = false
+        for (l in attachedFeet) {
+            val anchor = anchorFor(l.type)
+            val span = l.position.distanceTo(anchor)
+            val ratio = (span / maxLeg).coerceIn(0f, 1.05f)
+            if (ratio > frameMaxStretch) frameMaxStretch = ratio
+            if (l.position.y - anchor.y >= personalMaxHighStep - 0.14f * hs) {
+                nearPersonalLimit = true
+            }
+        }
+        val lf = limbs[LimbType.LEFT_FOOT]?.position
+        val rf = limbs[LimbType.RIGHT_FOOT]?.position
+        val personalWideSpread = (0.32f + flexNorm * 0.42f) * maxLeg * 1.15f
+        val wideFootSpan = lf != null && rf != null && lf.distanceTo(rf) >= personalWideSpread
+        if (frameMaxStretch > trainMaxStretchRatio) trainMaxStretchRatio = frameMaxStretch
+        if (nearPersonalLimit || highStepActive) trainHighStepSeconds += dt
+        if (nearPersonalLimit || wideFootSpan) {
+            trainStretchSeconds += dt
+        }
+    }
+
+    /**
+     * Evaluates the climbing session across all 5 dimensions (Bewegungen, Anstrengung, Mut, Ausdauer, Dehnung),
+     * computing individual gains for skills, all 5 muscle groups, and optimal-zone fat loss.
+     */
+    fun buildTrainingReport(isSummit: Boolean): ClimbTrainingReport = synchronized(lock) {
+        val diffMult = 0.78f + route.difficultyLevel * 0.16f
+        val progressRatio = (maxHeightReached / route.anchorBolt.y.coerceAtLeast(2.0f)).coerceIn(0f, 1f)
+        val completionMult = if (isSummit) 1.0f else (0.35f + progressRatio * 0.45f)
+
+        val hasMeaningfulClimb = isSummit || trainTotalMoves >= 2 || trainActiveSeconds >= 6f
+        if (!hasMeaningfulClimb) {
+            return@synchronized ClimbTrainingReport(
+                routeName = route.name,
+                grade = route.grade,
+                isSummit = false,
+                movementScore = 0,
+                effortScore = 0,
+                courageScore = 0,
+                enduranceScore = 0,
+                stretchScore = 0,
+                totalMoves = trainTotalMoves,
+                dynamicMoves = trainDynamicMoves,
+                maxRunoutMeters = trainMaxRunoutMeters,
+                shakeOuts = trainShakeOuts,
+                activeClimbSeconds = trainActiveSeconds,
+                skillGains = emptyMap(),
+                categories = emptyList()
+            )
+        }
+
+        // 1. Bewegungen -> Balance (2-/3-point/slab control) & Konzentration (clean first-try streaks)
+        val precisionRatio = if (trainTotalMoves > 0) (trainCleanMoves.toFloat() / trainTotalMoves) else 0f
+        val slipPenalty = (trainSlipsCount * 7).coerceAtMost(32)
+        val balancePts = ((trainBalanceSeconds / 16f) * 58f + (trainTotalMoves / 14f) * 32f).coerceIn(10f, 90f)
+        val focusPts = (precisionRatio * 68f + (trainMaxCleanStreak * 4f).coerceAtMost(28f) - slipPenalty).coerceIn(10f, 100f)
+        val movementScore = ((balancePts + focusPts) * 0.5f).toInt().coerceIn(10, 100)
+
+        // 2. Anstrengung -> 5 separate muscle groups + hand-only Griffkraft
+        val effortIntensity = ((trainEffortScoreSum / 26f) * 56f).coerceIn(8f, 58f)
+        val steepBonus = ((trainSteepSeconds / 14f) * 24f).coerceIn(0f, 24f)
+        val workBonus = ((trainLoadUpperArm + trainLoadThigh + trainLoadForearm) / 36f * 20f).coerceIn(0f, 20f)
+        val effortScore = (effortIntensity + steepBonus + workBonus + if (isSummit) 8f else 0f)
+            .toInt().coerceIn(10, 100)
+
+        // 3. Mut -> Runout (lead only!), overhang lips, tiny footholds, moderate post-fall grit (NOT fall farming!)
+        val runoutPts = ((trainMaxRunoutMeters / 2.6f) * 36f).coerceIn(0f, 36f)
+        val exposurePts = ((trainCourageSeconds / 16f) * 26f).coerceIn(0f, 26f)
+        val lipPts = ((trainOverhangLipSeconds / 6f) * 18f).coerceIn(0f, 18f)
+        val tinyFootPts = ((trainSmallFootSeconds / 8f) * 14f).coerceIn(0f, 14f)
+        val heightPts = (progressRatio * 14f)
+        val gritBonus = if (overcameFallCrux) 6f else 0f
+        val courageScore = (runoutPts + exposurePts + lipPts + tinyFootPts + heightPts + gritBonus)
+            .toInt().coerceIn(10, 100)
+
+        // 4. Ausdauer -> Puls-Zonen! Optimal HR lifts gain, prolonged High HR reduces it, Low HR gives little!
+        val avgHr = if (trainHrTicks > 0) (trainHrSum / trainHrTicks).roundToInt() else heartRateBpm.roundToInt()
+        val optPts = ((trainOptimalHrSeconds / 24f) * 76f).coerceIn(0f, 76f)
+        val lowPts = ((trainLowHrSeconds / 40f) * 14f).coerceIn(0f, 14f)
+        val highPenalty = ((trainHighHrSeconds - 10f).coerceAtLeast(0f) * 1.4f).coerceAtMost(28f)
+        val enduranceScore = (optPts + lowPts + (if (isSummit) 16f else 8f) - highPenalty)
+            .toInt().coerceIn(10, 100)
+
+        // 5. Dehnung -> time near PERSONAL flexibility limit & high steps
+        val stretchTimePts = ((trainStretchSeconds / 14f) * 58f).coerceIn(6f, 58f)
+        val highStepPts = ((trainHighStepSeconds / 8f) * 24f).coerceIn(0f, 24f)
+        val reachPts = (((trainMaxStretchRatio - 0.56f) / 0.40f) * 22f).coerceIn(4f, 22f)
+        val stretchScore = (stretchTimePts + highStepPts + reachPts)
+            .toInt().coerceIn(10, 100)
+
+        fun roundedGain(raw: Float): Float = ((raw * diffMult * completionMult * 10f).roundToInt() / 10f)
+            .coerceIn(0.1f, 3.8f)
+
+        val balanceGain = roundedGain(0.3f + (balancePts / 100f) * 1.5f)
+        val focusGain = roundedGain(0.3f + (focusPts / 100f) * 1.35f)
+        val courageGain = roundedGain(0.3f + (courageScore / 100f) * 1.6f)
+        // Optimal pulse zone clearly boosts endurance gain; mostly low pulse barely helps
+        val hrQualityMult = when {
+            trainOptimalHrSeconds >= 10f -> 1.18f
+            trainHighHrSeconds > 16f -> 0.72f
+            trainLowHrSeconds > trainOptimalHrSeconds * 2f -> 0.45f
+            else -> 0.85f
+        }
+        val enduranceGain = roundedGain((0.35f + (enduranceScore / 100f) * 1.55f) * hrQualityMult)
+        val flexGain = roundedGain(0.3f + (stretchScore / 100f) * 1.5f)
+        // Griffkraft only grows meaningfully when loading small/slippery hand holds!
+        val gripGain = roundedGain(0.15f + (trainSmallHoldLoad / 10f).coerceIn(0f, 1.45f))
+
+        // Individual gains for all 5 muscle groups based on actual biomechanical work
+        val muscleGains = linkedMapOf(
+            MuscleGroup.UNTERARM to roundedGain(0.18f + (trainLoadForearm / 22f).coerceIn(0f, 1.45f)),
+            MuscleGroup.OBERARM to roundedGain(0.18f + (trainLoadUpperArm / 26f).coerceIn(0f, 1.45f)),
+            MuscleGroup.OBERSCHENKEL to roundedGain(0.18f + (trainLoadThigh / 24f).coerceIn(0f, 1.35f)),
+            MuscleGroup.WADEN to roundedGain(0.18f + (trainLoadCalf / 20f).coerceIn(0f, 1.35f)),
+            MuscleGroup.RUMPF to roundedGain(0.18f + (trainLoadCore / 22f).coerceIn(0f, 1.40f))
+        )
+        val avgMuscleGain = ((muscleGains.values.average().toFloat() * 10f).roundToInt() / 10f)
+
+        // Optimal heart-rate zone burns unused fat reserve (down to healthy minimum in CharacterSkills)
+        val fatBurnRaw = (trainOptimalHrSeconds * 0.0065f + trainActiveSeconds * 0.002f) * completionMult
+        val fatDeltaKg = -((fatBurnRaw * 100f).roundToInt() / 100f).coerceIn(0f, 0.35f)
+
+        val gains = linkedMapOf(
+            SkillType.BALANCE to balanceGain,
+            SkillType.KONZENTRATION to focusGain,
+            SkillType.GRIFFKRAFT to gripGain,
+            SkillType.MUT to courageGain,
+            SkillType.AUSDAUER to enduranceGain,
+            SkillType.GELENKIGKEIT to flexGain
+        )
+
+        val precisionPct = (precisionRatio * 100f).roundToInt()
+        val categories = listOf(
+            TrainingCategoryScore(
+                id = "bewegungen",
+                label = "Bewegungen",
+                scorePct = movementScore,
+                detailText = "$trainTotalMoves Züge · $precisionPct% sauber · ${trainBalanceSeconds.roundToInt()}s Balance",
+                skillGainLabel = "+${"%.1f".format(balanceGain)} BAL · +${"%.1f".format(focusGain)} KON"
+            ),
+            TrainingCategoryScore(
+                id = "anstrengung",
+                label = "Anstrengung",
+                scorePct = effortScore,
+                detailText = "5 Muskelgruppen · ${trainSteepSeconds.roundToInt()}s steil · ${"%.1f".format(trainSmallHoldLoad)} Leisten",
+                skillGainLabel = "+${"%.1f".format(avgMuscleGain)} KRF · +${"%.1f".format(gripGain)} GRF"
+            ),
+            TrainingCategoryScore(
+                id = "mut",
+                label = "Mut",
+                scorePct = courageScore,
+                detailText = "${"%.1f".format(trainMaxRunoutMeters)}m Runout · ${trainOverhangLipSeconds.roundToInt()}s Kante",
+                skillGainLabel = "+${"%.1f".format(courageGain)} MUT"
+            ),
+            TrainingCategoryScore(
+                id = "ausdauer",
+                label = "Ausdauer",
+                scorePct = enduranceScore,
+                detailText = "Ø $avgHr BPM · ${trainOptimalHrSeconds.roundToInt()}s optimal · ${trainHighHrSeconds.roundToInt()}s hoch",
+                skillGainLabel = "+${"%.1f".format(enduranceGain)} AUS" + if (fatDeltaKg <= -0.02f) " · ${"%.2f".format(fatDeltaKg)} kg" else ""
+            ),
+            TrainingCategoryScore(
+                id = "dehnung",
+                label = "Dehnung",
+                scorePct = stretchScore,
+                detailText = "${trainStretchSeconds.roundToInt()}s am Limit · ${(trainMaxStretchRatio * 100f).roundToInt()}% Spanne",
+                skillGainLabel = "+${"%.1f".format(flexGain)} FLX"
+            )
+        )
+
+        return@synchronized ClimbTrainingReport(
+            routeName = route.name,
+            grade = route.grade,
+            isSummit = isSummit,
+            movementScore = movementScore,
+            effortScore = effortScore,
+            courageScore = courageScore,
+            enduranceScore = enduranceScore,
+            stretchScore = stretchScore,
+            totalMoves = trainTotalMoves,
+            dynamicMoves = trainDynamicMoves,
+            maxRunoutMeters = trainMaxRunoutMeters,
+            shakeOuts = trainShakeOuts,
+            activeClimbSeconds = trainActiveSeconds,
+            skillGains = gains,
+            categories = categories,
+            muscleGains = muscleGains,
+            fatDeltaKg = fatDeltaKg,
+            avgHeartRateBpm = avgHr,
+            optimalHrSeconds = trainOptimalHrSeconds,
+            highHrSeconds = trainHighHrSeconds
+        )
+    }
+
+    private fun averageStaminaNow(): Float =
+        if (limbs.isEmpty()) 100f else limbs.values.map { it.stamina }.average().toFloat()
 
     private fun recomputeKinematics() {
         val hs = heightScale.coerceIn(0.58f, 1.14f)
@@ -2059,14 +2626,14 @@ class ClimbingPhysicsEngine(
             else -> dragDirGrip?.featureName
         }
         val readoutGripPct = when {
-            dragEdgeHit != null -> (evaluateEffectiveGrip(dragEdgeHit.grip) * 100f).roundToInt()
+            dragEdgeHit != null -> (evaluateEffectiveGrip(dragEdgeHit.grip, isHand = true) * 100f).roundToInt()
             isIndoorColored && dragLimb?.isHand == true -> {
                 val r = com.example.data.IndoorRoutes.byId(activeIndoorRouteId!!)
                 val hp = limbs[dragLimb!!]?.position
                 val nearHold = hp?.let { p -> r.holds.minByOrNull { it.position.distanceTo(p) }?.takeIf { it.position.distanceTo(p) <= 0.28f } }
-                nearHold?.let { (evaluateEffectiveGrip(it.type.gripFor(true)) * 100f).roundToInt() } ?: 0
+                nearHold?.let { (evaluateEffectiveGrip(it.type.gripFor(true), isHand = true) * 100f).roundToInt() } ?: 0
             }
-            else -> dragDirGrip?.let { (it.grip * 100f).roundToInt() }
+            else -> dragDirGrip?.let { (evaluateEffectiveGrip(it.grip, dragLimb?.isHand ?: true) * 100f).roundToInt() }
         }
 
         return@synchronized PhysicsSnapshot(
@@ -2106,7 +2673,17 @@ class ClimbingPhysicsEngine(
             activeIndoorRouteId = activeIndoorRouteId,
             isStandingOnGround = isStandingOnGround,
             isHangingFromRope = isHangingFromRope,
-            wallSwingOffset = wallSwingOffset
+            wallSwingOffset = wallSwingOffset,
+            heartRateBpm = heartRateBpm.roundToInt(),
+            heartRateZone = currentHrZone(),
+            muscleFatigue = MuscleFatigue(
+                forearm = muscleForearmEnergy,
+                upperArm = muscleUpperArmEnergy,
+                thigh = muscleThighEnergy,
+                calf = muscleCalfEnergy,
+                core = muscleCoreEnergy
+            ),
+            fearPenalty = fearPenalty
         )
     }
 }
