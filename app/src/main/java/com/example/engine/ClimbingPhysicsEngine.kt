@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.engine3d.RockSurfaceField
 import com.example.model.CalloutStyle
+import com.example.model.CareerCatalog
 import com.example.model.CharacterSkills
 import com.example.model.ClimbPhase
 import com.example.model.ClimbTrainingReport
@@ -13,6 +14,7 @@ import com.example.model.HeartRateZone
 import com.example.model.HoldType
 import com.example.model.LimbState
 import com.example.model.LimbType
+import com.example.model.LoweringMood
 import com.example.model.MuscleFatigue
 import com.example.model.MuscleGroup
 import com.example.model.Particle
@@ -114,12 +116,13 @@ class ClimbingPhysicsEngine(
     private var binerPitchDeg: Float = 0f
     private var binerPitchVelDeg: Float = 0f
 
-    // Career / environment & skill modifiers
     private var environmentTheme: EnvironmentTheme = EnvironmentTheme.OUTDOOR_CRAG
     private var hasRope: Boolean = true
     private var hasClippingUI: Boolean = true
     private var showClipTutorialOverlay: Boolean = false
-    private var skills: CharacterSkills = CharacterSkills(50f, 50f, 50f, 50f, 50f, 50f, 50f)
+    private var skills: CharacterSkills = CharacterSkills()
+    private var strengthFactor: Float = 1.0f // 0.7f for female, 1.0f for male (hidden physics multiplier)
+    private var baseBodyKg: Float = 60.0f
     private var heightScale: Float = 1.0f
     private var fellInWater: Boolean = false
     private var jumpAnimProgress: Float = 0f
@@ -132,6 +135,21 @@ class ClimbingPhysicsEngine(
     private var hasPlacedBraceFeet: Boolean = false
     private var wallSwingOffset: Float = 0f
     private var hangSwingPhase: Float = 0f
+
+    // Post-route 3D Lowering ("Ablassen") sequence state
+    private var loweringProgress: Float = 0f
+    private var loweringMood: LoweringMood = LoweringMood.CALM_ROUTINE
+    private var loweringStartPos: Vec2 = Vec2()
+    private var loweringFromSummit: Boolean = true
+    private var isFirstAscent: Boolean = false
+
+    // Real-time spring-damper hair physics state
+    private var hairSwayX: Float = 0f
+    private var hairSwayY: Float = 0f
+    private var hairVelX: Float = 0f
+    private var hairVelY: Float = 0f
+    private var hairBounce: Float = 0f
+    private var prevPelvisVel: Vec2 = Vec2()
 
     // Real-time heart rate (puls) & hidden adrenaline / post-fall fear state
     private var heartRateBpm: Float = 76f
@@ -213,18 +231,18 @@ class ClimbingPhysicsEngine(
     fun reset(
         newRoute: ClimbingRoute = route,
         existingSurface: RockSurfaceField? = null,
-        environment: EnvironmentTheme = environmentTheme,
+        environment: EnvironmentTheme = EnvironmentTheme.OUTDOOR_CRAG,
         hasRope: Boolean = this.hasRope,
         hasClippingUI: Boolean = this.hasClippingUI,
         showClipTutorialOverlay: Boolean = this.showClipTutorialOverlay,
         skills: CharacterSkills = this.skills,
         heightScale: Float = this.heightScale,
         isTopRope: Boolean = this.isTopRope,
-        activeIndoorRouteId: String? = this.activeIndoorRouteId,
-        startOnGround: Boolean = (newRoute.cragId.isNotEmpty() || environment == EnvironmentTheme.OUTDOOR_CRAG) &&
-            !isTopRope &&
-            environment != EnvironmentTheme.MEDITERRANEAN_COVE &&
-            environment != EnvironmentTheme.PLAYGROUND_PYRAMID
+        activeIndoorRouteId: String? = null,
+        startOnGround: Boolean = !isTopRope,
+        strengthFactor: Float = this.strengthFactor,
+        baseBodyKg: Float = this.baseBodyKg,
+        isFirstAscent: Boolean = false
     ) = synchronized(lock) {
         val routeChanged = newRoute.id != route.id
         route = newRoute
@@ -233,10 +251,18 @@ class ClimbingPhysicsEngine(
         this.hasClippingUI = hasClippingUI
         this.showClipTutorialOverlay = showClipTutorialOverlay
         this.skills = skills
-        this.heightScale = heightScale.coerceIn(0.58f, 1.14f)
+        this.strengthFactor = strengthFactor.coerceIn(0.5f, 1.2f)
+        this.baseBodyKg = baseBodyKg.coerceIn(36f, 100f)
+        this.heightScale = heightScale.coerceIn(0.85f, 1.16f)
         this.isTopRope = isTopRope
         this.topHoldTimer = 0f
         this.activeIndoorRouteId = activeIndoorRouteId
+        this.isFirstAscent = isFirstAscent
+        loweringProgress = 0f
+        loweringMood = LoweringMood.CALM_ROUTINE
+        loweringFromSummit = true
+        hairSwayX = 0f; hairSwayY = 0f; hairVelX = 0f; hairVelY = 0f; hairBounce = 0f
+        prevPelvisVel = Vec2()
         rockSurface = when {
             existingSurface != null -> existingSurface
             routeChanged -> RockSurfaceField(newRoute)
@@ -796,14 +822,14 @@ class ClimbingPhysicsEngine(
             windUpMs = elapsedMs
         }
         val hsNow = heightScale.coerceIn(0.58f, 1.14f)
-        val weightLoad = skills.weightLoadFactorForHeight(hsNow)
+        val weightLoad = skills.weightLoadFactorFor(baseBodyKg, hsNow)
         val hrDragSlowdown = if (heartRateBpm > 166f) 0.80f else 1.0f
 
         // Dynamic climbing move powered by UPPER ARM / LEG muscles relative to body weight (kg)
         if (flickSpeed > 0.42f && elapsedMs - lastImpulseMs > 380L) {
             val attachedFeetCount = limbs.values.count { !it.type.isHand && it.isAttached }
-            val muscleDrive = if (type.isHand) skills.muskelOberarm else skills.muskelOberschenkel
-            val strengthRatio = ((0.52f + (muscleDrive / 100f) * 1.38f) / weightLoad).coerceIn(0.45f, 1.95f)
+            val muscleDrive = (if (type.isHand) skills.muskelOberarm else skills.muskelOberschenkel) * strengthFactor
+            val strengthRatio = ((0.52f + (muscleDrive / 100f) * 1.38f) / weightLoad).coerceIn(0.42f, 1.95f)
             val drivePower = (if (type.isHand && attachedFeetCount > 0) 2.25f else 1.25f) * strengthRatio * hrDragSlowdown
             val impulse = Vec2(deltaVec.x * drivePower * 0.80f, deltaVec.y * drivePower)
             pelvisVel += impulse.clampedLength(3.6f)
@@ -1164,121 +1190,7 @@ class ClimbingPhysicsEngine(
             return@synchronized
         }
 
-        val isIndoorColored = activeIndoorRouteId != null &&
-            (environmentTheme == EnvironmentTheme.INDOOR_GYM || environmentTheme == EnvironmentTheme.INDOOR_LEAD_ARENA)
-
-        if (isIndoorColored) {
-            val activeRouteId = activeIndoorRouteId!!
-            val targetRoute = com.example.data.IndoorRoutes.byId(activeRouteId)
-            val nearestValid = targetRoute.holds.minByOrNull { it.position.distanceTo(current.position) }
-            val distValid = nearestValid?.position?.distanceTo(current.position) ?: 99f
-
-            // Check if hand grabbed a hold belonging to a WRONG route color!
-            if (type.isHand) {
-                val wrongHold = com.example.data.IndoorRoutes.allRoutes
-                    .filter { it.id != activeRouteId }
-                    .flatMap { it.holds }
-                    .filter { it.y <= route.heightMeters }
-                    .minByOrNull { it.position.distanceTo(current.position) }
-                val distWrong = wrongHold?.position?.distanceTo(current.position) ?: 99f
-                if (wrongHold != null && distWrong < 0.24f && distWrong + 0.04f < distValid) {
-                    addCallout("Falsche Farbe! Zurück zur Exe", current.position + Vec2(0f, 0.35f), CalloutStyle.WARNING)
-                    trainCleanStreak = 0
-                    pendingEvents += ClimbingEvent.LimbSlipped(type)
-                    if (hasRope && highestClippedBolt() != null) {
-                        resumeFromLastBolt()
-                    } else {
-                        limbs[type] = current.copy(attachedHoldId = null, isSmearing = false, isDragging = false)
-                        pelvisVel += Vec2(0f, -1.6f)
-                    }
-                    return@synchronized
-                }
-            }
-
-            // Precision hold hit radius indoors scaled by Konzentration & high redline pulse
-            val focusNorm = (skills.konzentration / 100f).coerceIn(0f, 1f)
-            val hrFocusPenalty = if (currentHrZone() == HeartRateZone.HIGH) (1f - focusNorm * 0.6f) * 0.055f else 0f
-            val indoorRadius = (0.24f + focusNorm * 0.08f - hrFocusPenalty).coerceIn(0.20f, 0.34f)
-            if (nearestValid != null && distValid <= indoorRadius) {
-                val rawGrip = nearestValid.type.gripFor(type.isHand)
-                val boostMult = if (current.shakeBoostTimer > 0f) 1.24f else 1f
-                val effGrip = (evaluateEffectiveGrip(rawGrip, type.isHand) * boostMult).coerceIn(0.14f, 1.15f)
-                val minHandGrab = 0.42f - (skills.griffkraft / 100f) * 0.28f
-                if (type.isHand && effGrip < minHandGrab) {
-                    limbs[type] = current.copy(attachedHoldId = null, isSmearing = false, isDragging = false, gripQuality = effGrip)
-                    trainSlipsCount++
-                    trainCleanStreak = 0
-                    addCallout("Griffkraft reicht nicht!", nearestValid.position + Vec2(0f, 0.26f), CalloutStyle.WARNING)
-                    pendingEvents += ClimbingEvent.LimbSlipped(type)
-                    return@synchronized
-                }
-                limbs[type] = current.copy(
-                    position = clampToAnatomy(type, nearestValid.position),
-                    attachedHoldId = nearestValid.id,
-                    isSmearing = false,
-                    isDragging = false,
-                    gripQuality = effGrip
-                )
-                spawnChalkBurst(nearestValid.position, 5, 0.8f)
-                trainTotalMoves++
-                if (effGrip >= 0.60f) {
-                    trainCleanMoves++
-                    trainCleanStreak++
-                } else {
-                    trainCleanStreak = 0
-                }
-                if (type.isHand && rawGrip < 0.56f) trainSmallHoldLoad += 0.6f
-                if (!type.isHand && rawGrip < 0.48f) trainSmallFootSeconds += 0.5f
-                pendingEvents += ClimbingEvent.HoldGrabbed(type, nearestValid.type)
-                return@synchronized
-            } else if (!type.isHand) {
-                // Feet can smear cautiously against textured indoor wall panels using Waden + Balance (NOT Griffkraft)
-                val effGrip = evaluateEffectiveGrip(0.38f, isHand = false)
-                limbs[type] = current.copy(
-                    position = clampToAnatomy(type, current.position),
-                    attachedHoldId = null,
-                    isSmearing = true,
-                    isDragging = false,
-                    gripQuality = effGrip
-                )
-                spawnChalkBurst(current.position, 2, 0.45f)
-                pendingEvents += ClimbingEvent.HoldGrabbed(type, null)
-                return@synchronized
-            } else {
-                // Indoor hand edge rule: hands may grab ONLY route holds OR wall/volume edges with angle < 120°!
-                val edgeHit = com.example.data.IndoorRoutes.findGrabbableEdgeAt(
-                    current.position.x,
-                    current.position.y,
-                    isLeadArena = environmentTheme == EnvironmentTheme.INDOOR_LEAD_ARENA
-                )
-                if (edgeHit != null && edgeHit.angleDeg < 120) {
-                    val boostMult = if (current.shakeBoostTimer > 0f) 1.24f else 1f
-                    val effGrip = (evaluateEffectiveGrip(edgeHit.grip, isHand = true) * boostMult).coerceIn(0.14f, 1.15f)
-                    limbs[type] = current.copy(
-                        position = clampToAnatomy(type, edgeHit.edgePos),
-                        attachedHoldId = "edge_${edgeHit.angleDeg}",
-                        isSmearing = false,
-                        isDragging = false,
-                        gripQuality = effGrip
-                    )
-                    spawnChalkBurst(edgeHit.edgePos, 4, 0.65f)
-                    trainTotalMoves++
-                    trainCleanMoves++
-                    trainCleanStreak++
-                    if (edgeHit.grip < 0.56f) trainSmallHoldLoad += 0.6f
-                    addCallout("Kante ${edgeHit.angleDeg}°", edgeHit.edgePos + Vec2(0f, 0.24f), CalloutStyle.POSITIVE)
-                    pendingEvents += ClimbingEvent.HoldGrabbed(type, HoldType.CRIMP)
-                    return@synchronized
-                }
-                // Bare wall panels (>= 120°) cannot be grabbed by hands!
-                limbs[type] = current.copy(attachedHoldId = null, isSmearing = false, isDragging = false)
-                trainSlipsCount++
-                trainCleanStreak = 0
-                addCallout("Kein Halt! Griff oder Kante < 120°", current.position + Vec2(0f, 0.28f), CalloutStyle.WARNING)
-                pendingEvents += ClimbingEvent.LimbSlipped(type)
-                return@synchronized
-            }
-        }
+        // Outdoor free climbing precision directional grip evaluation
 
         // Outdoor precision directional grip evaluation (Konzentration widens subtle magnet settle radius; redline pulse narrows it!)
         val focusNorm = (skills.konzentration / 100f).coerceIn(0f, 1f)
@@ -1438,10 +1350,12 @@ class ClimbingPhysicsEngine(
 
         val targetCamY = when (phase) {
             ClimbPhase.FALLING, ClimbPhase.CAUGHT_ON_ROPE -> pelvis.y + 0.6f
-            ClimbPhase.SUMMIT -> route.anchorBolt.y - 0.8f
+            ClimbPhase.LOWERING -> (pelvis.y + 0.45f).coerceIn(1.55f, (route.heightMeters - 0.6f).coerceAtLeast(2.0f))
+            ClimbPhase.SUMMIT -> if (loweringProgress >= 0.99f) 1.75f else route.anchorBolt.y - 0.8f
             ClimbPhase.CLIMBING -> (chestPos().y + 0.32f).coerceIn(2.0f, (route.heightMeters - 0.8f).coerceAtLeast(2.2f))
         }
         cameraY += (targetCamY - cameraY) * (frameDt * 8.2f).coerceAtMost(1f)
+        stepHairPhysics(frameDt)
         screenShake = (screenShake - frameDt * 2.8f).coerceAtLeast(0f)
         wrongSideWarningTimer = (wrongSideWarningTimer - frameDt).coerceAtLeast(0f)
         wrongSideBounceCooldown = (wrongSideBounceCooldown - frameDt).coerceAtLeast(0f)
@@ -1508,16 +1422,163 @@ class ClimbingPhysicsEngine(
             stepFallPhysics(dt)
         } else if (phase == ClimbPhase.CAUGHT_ON_ROPE) {
             stepCaughtSwing(dt)
-        } else if (phase == ClimbPhase.SUMMIT && environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE) {
-            val prevJump = jumpAnimProgress
-            jumpAnimProgress = (jumpAnimProgress + dt * 0.42f).coerceAtMost(1f)
-            if (prevJump < 0.85f && jumpAnimProgress >= 0.85f) {
-                spawnChalkBurst(Vec2(pelvis.x, 0.35f), 14, 1.5f)
-                addCallout("Platsch!", Vec2(pelvis.x, 1.15f), CalloutStyle.POSITIVE)
-            }
+        } else if (phase == ClimbPhase.LOWERING) {
+            stepLoweringPhysics(dt)
         }
         stepParticlesAndCallouts(dt)
         recomputeKinematics()
+    }
+
+    /**
+     * Triggers the post-route 3D lowering sequence ("Ablassen") with mood determined from
+     * exhaustion, first-ascent status, and route challenge relative to effective skills.
+     */
+    fun startLowering(fromSummit: Boolean = true, firstAscent: Boolean = this.isFirstAscent): LoweringMood = synchronized(lock) {
+        isFirstAscent = firstAscent
+        loweringFromSummit = fromSummit
+        loweringStartPos = pelvis
+        loweringProgress = 0f
+        loweringMood = determineLoweringMood(
+            isSummit = fromSummit,
+            isFirstAscent = firstAscent,
+            avgStamina = averageStaminaNow(),
+            forearmEnergy = muscleForearmEnergy,
+            avgHeartRate = if (trainHrTicks > 0) trainHrSum / trainHrTicks else heartRateBpm,
+            routeRecommendedSkill = route.recommendedSkill,
+            effectiveSkill = skills.effectiveAverage(strengthFactor)
+        )
+        phase = ClimbPhase.LOWERING
+        isHangingFromRope = true
+        ropeTension = 0.85f
+        dragLimb = null
+        activeJoystickVectors.clear()
+        dragTargetPositions.clear()
+        pendingEvents += ClimbingEvent.LoweringStarted(loweringMood)
+        val badgeText = when (loweringMood) {
+            LoweringMood.EXHAUSTED_LIMP -> "Puh… völlig ausgepowert!"
+            LoweringMood.CELEBRATING -> if (firstAscent) "Erstbegehung! 🎉" else "Was für eine Route! 🎉"
+            LoweringMood.CALM_ROUTINE -> "Sauber abgelassen"
+        }
+        addCallout(badgeText, pelvis + Vec2(0f, 0.55f), if (loweringMood == LoweringMood.CELEBRATING) CalloutStyle.GOLD else CalloutStyle.POSITIVE)
+        loweringMood
+    }
+
+    fun skipLoweringToSummary() = synchronized(lock) {
+        if (phase == ClimbPhase.LOWERING) {
+            loweringProgress = 1f
+            pelvis = Vec2(loweringStartPos.x, 1.02f * heightScale)
+            isHangingFromRope = false
+            isStandingOnGround = true
+            phase = ClimbPhase.SUMMIT
+            recomputeKinematics()
+        }
+    }
+
+    fun determineLoweringMood(
+        isSummit: Boolean,
+        isFirstAscent: Boolean,
+        avgStamina: Float,
+        forearmEnergy: Float,
+        avgHeartRate: Float,
+        routeRecommendedSkill: Int,
+        effectiveSkill: Float
+    ): LoweringMood {
+        val exhausted = forearmEnergy < 34f || avgStamina < 36f || avgHeartRate >= 156f
+        val highChallenge = (routeRecommendedSkill - effectiveSkill) >= 4f
+        return when {
+            isSummit && (isFirstAscent || highChallenge) && !exhausted -> LoweringMood.CELEBRATING
+            exhausted -> LoweringMood.EXHAUSTED_LIMP
+            isSummit && (isFirstAscent || highChallenge) -> LoweringMood.CELEBRATING
+            else -> LoweringMood.CALM_ROUTINE
+        }
+    }
+
+    private fun stepLoweringPhysics(dt: Float) {
+        val hs = heightScale.coerceIn(0.85f, 1.16f)
+        val groundY = 1.02f * hs
+        val duration = 3.8f
+        loweringProgress = (loweringProgress + dt / duration).coerceAtMost(1f)
+        val eased = 1f - (1f - loweringProgress) * (1f - loweringProgress) * 0.4f - (1f - loweringProgress) * 0.6f
+        val y = loweringStartPos.y + (groundY - loweringStartPos.y) * eased
+        val swayAmp = when (loweringMood) {
+            LoweringMood.EXHAUSTED_LIMP -> 0.22f
+            LoweringMood.CELEBRATING -> 0.14f
+            LoweringMood.CALM_ROUTINE -> 0.09f
+        } * (1f - loweringProgress * 0.7f)
+        val swayX = sin(loweringProgress * PI.toFloat() * 3.0f) * swayAmp
+        val targetX = loweringStartPos.x.lerp(route.anchorBolt.x, 0.35f) + swayX
+        val nextPelvis = Vec2(targetX, y.coerceAtLeast(groundY))
+        pelvisVel = (nextPelvis - pelvis) / dt.coerceAtLeast(0.001f)
+        pelvis = nextPelvis
+
+        torsoAngle = when (loweringMood) {
+            LoweringMood.EXHAUSTED_LIMP -> -0.18f + sin(loweringProgress * 9.5f) * 0.08f
+            LoweringMood.CELEBRATING -> sin(loweringProgress * 12f) * 0.06f
+            LoweringMood.CALM_ROUTINE -> sin(loweringProgress * 6.5f) * 0.04f
+        }
+        ropeTension = (1f - loweringProgress * 0.65f).coerceIn(0.15f, 0.90f)
+        wallSwingOffset = if (loweringProgress < 0.90f) 0.28f * (1f - loweringProgress * 0.65f) else 0f
+
+        // Pose limbs for the emotional lowering mood!
+        val tWave = loweringProgress * 14f
+        for (type in LimbType.entries) {
+            val s = limbs[type] ?: continue
+            val anchor = anchorFor(type)
+            val sign = if (type.isLeft) -1f else 1f
+            val target = when (loweringMood) {
+                LoweringMood.EXHAUSTED_LIMP -> {
+                    if (type.isHand) anchor + Vec2(sign * 0.16f * hs, -0.56f * hs + sin(tWave + sign) * 0.04f)
+                    else anchor + Vec2(sign * 0.14f * hs, -0.78f * hs)
+                }
+                LoweringMood.CELEBRATING -> {
+                    if (type.isHand) anchor + Vec2(sign * 0.28f * hs, 0.56f * hs + sin(tWave * 1.4f + sign * 0.7f) * 0.09f)
+                    else anchor + Vec2(sign * 0.18f * hs, -0.74f * hs + cos(tWave + sign) * 0.05f)
+                }
+                LoweringMood.CALM_ROUTINE -> {
+                    if (type.isHand) {
+                        if (type.isLeft) anchor + Vec2(0.08f * hs, 0.34f * hs)
+                        else anchor + Vec2(0.24f * hs, -0.22f * hs)
+                    } else {
+                        anchor + Vec2(sign * 0.16f * hs, -0.76f * hs)
+                    }
+                }
+            }
+            limbs[type] = s.copy(
+                position = s.position.lerp(target, (dt * 7.5f).coerceAtMost(1f)),
+                attachedHoldId = null,
+                isSmearing = false,
+                isDragging = false
+            )
+        }
+
+        if (loweringProgress >= 1f) {
+            pelvis = Vec2(targetX, groundY)
+            pelvisVel = Vec2()
+            isHangingFromRope = false
+            isStandingOnGround = true
+            wallSwingOffset = 0f
+            phase = ClimbPhase.SUMMIT
+            spawnChalkBurst(Vec2(pelvis.x, GROUND_FLOOR_Y + 0.05f), 4, 0.7f)
+        }
+    }
+
+    private fun Float.lerp(target: Float, t: Float): Float = this + (target - this) * t
+
+    private fun stepHairPhysics(dt: Float) {
+        val accelX = ((pelvisVel.x - prevPelvisVel.x) / dt.coerceAtLeast(0.004f)).coerceIn(-28f, 28f)
+        val accelY = ((pelvisVel.y - prevPelvisVel.y) / dt.coerceAtLeast(0.004f)).coerceIn(-28f, 28f)
+        prevPelvisVel = pelvisVel
+
+        val springK = 36f
+        val damping = 4.6f
+        // Inertial lag opposite to body acceleration + subtle breeze sway + gravity pull
+        val targetX = (-pelvisVel.x * 0.18f - accelX * 0.018f + sin(elapsedMs * 0.0021f) * 0.045f).coerceIn(-0.42f, 0.42f)
+        val targetY = (-pelvisVel.y * 0.14f - accelY * 0.015f).coerceIn(-0.34f, 0.34f)
+        hairVelX += ((targetX - hairSwayX) * springK - hairVelX * damping) * dt
+        hairVelY += ((targetY - hairSwayY) * springK - hairVelY * damping) * dt
+        hairSwayX = (hairSwayX + hairVelX * dt).coerceIn(-0.48f, 0.48f)
+        hairSwayY = (hairSwayY + hairVelY * dt).coerceIn(-0.38f, 0.38f)
+        hairBounce = (hairBounce + (kotlin.math.abs(pelvisVel.y) * 0.18f - hairBounce) * (dt * 6f).coerceAtMost(1f)).coerceIn(0f, 1f)
     }
 
     private fun stepClimbingPhysics(dt: Float) {
@@ -1691,8 +1752,8 @@ class ClimbingPhysicsEngine(
 
         // Upper-arm & thigh strength relative to real body weight (kg) drives hip-lifting responsiveness
         val hsNow = heightScale.coerceIn(0.58f, 1.14f)
-        val weightLoad = skills.weightLoadFactorForHeight(hsNow)
-        val liftMuscle = skills.muskelOberschenkel * 0.55f + skills.muskelOberarm * 0.45f
+        val weightLoad = skills.weightLoadFactorFor(baseBodyKg, hsNow)
+        val liftMuscle = (skills.muskelOberschenkel * 0.55f + skills.muskelOberarm * 0.45f) * strengthFactor
         val hrStiffMult = if (heartRateBpm > 168f) 0.84f else 1.0f
         val strengthToWeight = ((0.56f + (liftMuscle / 100f) * 1.34f) / weightLoad).coerceIn(0.46f, 1.86f)
         val stiffness = (if (attachedLimbs.size >= 3) 36f else 26f) * (0.76f + coreTension * 0.34f) * strengthToWeight * hrStiffMult
@@ -1738,18 +1799,6 @@ class ClimbingPhysicsEngine(
                     }
                 } else {
                     topHoldTimer = (topHoldTimer - dt * 1.4f).coerceAtLeast(0f)
-                }
-            } else if (environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE) {
-                val handOnPlateau = limbs.values.any {
-                    it.type.isHand && it.isAttached &&
-                        it.position.x >= topTargetX - 1.25f &&
-                        it.position.y >= topTargetY - 0.55f
-                }
-                val climbedOntoPlateau =
-                    (pelvis.x >= topTargetX - 1.35f && pelvis.y >= topTargetY - 0.85f) ||
-                        (handOnPlateau && pelvis.x >= topTargetX - 1.45f)
-                if (climbedOntoPlateau) {
-                    clipBolt(route.anchorBolt.id, isAnchor = true)
                 }
             } else if (currentHeight >= topTargetY - 0.45f || (handAtTop && pelvis.y >= topTargetY - 1.1f)) {
                 clipBolt(route.anchorBolt.id, isAnchor = true)
@@ -1938,13 +1987,13 @@ class ClimbingPhysicsEngine(
                     } else 1.0f
                     val evalGrip = evaluateEffectiveGrip(gripQuality, type.isHand)
                     val baseDrain = ((1.15f - evalGrip) * 16.5f).coerceIn(1.8f, 18.0f)
-                    val muscleForLimb = if (type.isHand) {
+                    val muscleForLimb = (if (type.isHand) {
                         skills.muskelUnterarm * 0.60f + skills.muskelOberarm * 0.40f
                     } else {
                         skills.muskelWaden * 0.55f + skills.muskelOberschenkel * 0.45f
-                    }
-                    val strengthRelief = (1.28f - (muscleForLimb / 100f) * 0.54f).coerceIn(0.74f, 1.28f)
-                    val weightLoad = skills.weightLoadFactorForHeight(heightScale.coerceIn(0.58f, 1.14f))
+                    }) * strengthFactor
+                    val strengthRelief = (1.30f - (muscleForLimb / 100f) * 0.56f).coerceIn(0.72f, 1.30f)
+                    val weightLoad = skills.weightLoadFactorFor(baseBodyKg, heightScale.coerceIn(0.85f, 1.16f))
                     val effectiveLoad = (load * 2.15f * weightLoad * strengthRelief * balanceArmRelief).coerceIn(0.24f, 3.0f)
                     val drain = baseDrain * effectiveLoad * angle.fatigueMultiplier *
                         slopePenalty * 0.38f * boostFactor * highFootBonus *
@@ -2072,11 +2121,6 @@ class ClimbingPhysicsEngine(
             pelvis = Vec2(pelvis.x, groundY)
             pelvisVel = Vec2(pelvisVel.x * 0.45f, 0f)
             ropeTension = 0f
-            if (environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE) {
-                fellInWater = true
-                spawnChalkBurst(Vec2(pelvis.x, 0.35f), 12, 1.4f)
-                addCallout("Platsch! Ins Meer!", Vec2(pelvis.x, 1.25f), CalloutStyle.POSITIVE)
-            }
             phase = ClimbPhase.CAUGHT_ON_ROPE
             pendingEvents += ClimbingEvent.RopeCaught
         }
@@ -2150,7 +2194,7 @@ class ClimbingPhysicsEngine(
         val attachedHands = attachedLimbs.filter { it.type.isHand }
         val attachedFeet = attachedLimbs.filter { !it.type.isHand }
         val hs = heightScale.coerceIn(0.58f, 1.14f)
-        val weightLoad = skills.weightLoadFactorForHeight(hs)
+        val weightLoad = skills.weightLoadFactorFor(baseBodyKg, hs)
 
         // Check if climber overcame the hard passage after a fall
         if (hadHardFall) {
@@ -2434,10 +2478,63 @@ class ClimbingPhysicsEngine(
             )
         )
 
+        // Performance evaluation: compares actual climb metrics against effective skills (incl. 0.7x female strength) vs route difficulty
+        val effSkill = skills.effectiveAverage(strengthFactor)
+        val challengeGap = route.recommendedSkill - effSkill
+        val fallPenalty = (falls * 11).coerceAtMost(38)
+        val timeBonus = when {
+            isSummit && trainActiveSeconds < 38f -> 10
+            isSummit && trainActiveSeconds < 65f -> 6
+            else -> 0
+        }
+        val basePerf = ((movementScore * 0.30f + effortScore * 0.25f + enduranceScore * 0.25f + courageScore * 0.20f))
+        val challengeBonus = (challengeGap * 0.85f).coerceIn(-12f, 22f)
+        val perfScore = (basePerf + challengeBonus + timeBonus + (if (isSummit) 8f else -10f) - fallPenalty)
+            .roundToInt().coerceIn(15, 100)
+        val perfLabel = when {
+            isFirstAscent && perfScore >= 82 -> "Überragende Erstbegehung"
+            perfScore >= 88 -> "Meisterleistung"
+            perfScore >= 74 -> "Starke Begehung"
+            perfScore >= 58 -> "Solide Leistung"
+            perfScore >= 42 -> "Tapfer erkämpft"
+            else -> "Wertvolles Training"
+        }
+        val perfDetail = when {
+            challengeGap >= 10f && isSummit -> "Deutlich über deinem aktuellen Niveau (Anspruch ${route.recommendedSkill} vs. effektiv ${effSkill.roundToInt()})."
+            challengeGap >= 2f && isSummit -> "Perfekt im Herausforderungsbereich gemeistert (${route.grade} passt ideal)."
+            challengeGap <= -10f && isSummit -> "Souverän unter deinem Limit — probiere eine schwerere Linie!"
+            isSummit -> "Sauber auf Augenhöhe mit deinen Skills geklettert."
+            else -> "Gute Erfahrung am Fels gesammelt — beim nächsten Versuch klappt der Umlenker."
+        }
+
+        // Compute before -> after preview so the evaluation screen displays exact progression
+        val beforeSkills = skills.withSyncedWeight(baseBodyKg, heightScale)
+        var afterSkills = beforeSkills
+        for ((sk, delta) in gains) {
+            if (delta > 0f && sk != SkillType.KRAFT && sk != SkillType.GEWICHT) {
+                afterSkills = afterSkills.add(sk, delta, baseBodyKg, heightScale)
+            }
+        }
+        for ((mg, delta) in muscleGains) {
+            if (delta > 0f) afterSkills = afterSkills.addMuscle(mg, delta, baseBodyKg, heightScale)
+        }
+        if (fatDeltaKg != 0f) {
+            afterSkills = afterSkills.adjustFat(fatDeltaKg, baseBodyKg, heightScale)
+        }
+        val gradeRec = CareerCatalog.recommendGrades(afterSkills, strengthFactor)
+
         return@synchronized ClimbTrainingReport(
             routeName = route.name,
             grade = route.grade,
             isSummit = isSummit,
+            isFirstAscent = isFirstAscent,
+            loweringMood = loweringMood,
+            performanceScore = perfScore,
+            performanceLabel = perfLabel,
+            performanceDetail = perfDetail,
+            routeRecommendedSkill = route.recommendedSkill,
+            climberEffectiveSkill = effSkill.roundToInt(),
+            gradeRecommendation = gradeRec,
             movementScore = movementScore,
             effortScore = effortScore,
             courageScore = courageScore,
@@ -2451,6 +2548,8 @@ class ClimbingPhysicsEngine(
             skillGains = gains,
             categories = categories,
             muscleGains = muscleGains,
+            beforeSkills = beforeSkills,
+            afterSkills = afterSkills,
             fatDeltaKg = fatDeltaKg,
             avgHeartRateBpm = avgHr,
             optimalHrSeconds = trainOptimalHrSeconds,
@@ -2568,17 +2667,6 @@ class ClimbingPhysicsEngine(
 
     fun snapshot(): PhysicsSnapshot = synchronized(lock) {
         val sample = rockSurface.sampleSurface(pelvis.x, chestPos().y)
-        val isIndoorColored = activeIndoorRouteId != null &&
-            (environmentTheme == EnvironmentTheme.INDOOR_GYM || environmentTheme == EnvironmentTheme.INDOOR_LEAD_ARENA)
-        val dragEdgeHit = dragLimb?.let { dl ->
-            if (isIndoorColored && dl.isHand) {
-                limbs[dl]?.position?.let {
-                    com.example.data.IndoorRoutes.findGrabbableEdgeAt(
-                        it.x, it.y, environmentTheme == EnvironmentTheme.INDOOR_LEAD_ARENA
-                    )
-                }
-            } else null
-        }
         val dragDirGrip = dragLimb?.let { dl ->
             limbs[dl]?.position?.let {
                 rockSurface.sampleDirectionalGrip(it.x, it.y, computeLimbForceOnRockDir(it, dl.isHand), dl.isHand)
@@ -2615,26 +2703,8 @@ class ClimbingPhysicsEngine(
             binerPitchDeg = binerPitchDeg
         )
 
-        val readoutName = when {
-            dragEdgeHit != null -> dragEdgeHit.label
-            isIndoorColored && dragLimb?.isHand == true -> {
-                val r = com.example.data.IndoorRoutes.byId(activeIndoorRouteId!!)
-                val hp = limbs[dragLimb!!]?.position
-                val nearHold = hp?.let { p -> r.holds.minByOrNull { it.position.distanceTo(p) }?.takeIf { it.position.distanceTo(p) <= 0.28f } }
-                nearHold?.type?.displayName ?: "Glatte Wand (≥120°)"
-            }
-            else -> dragDirGrip?.featureName
-        }
-        val readoutGripPct = when {
-            dragEdgeHit != null -> (evaluateEffectiveGrip(dragEdgeHit.grip, isHand = true) * 100f).roundToInt()
-            isIndoorColored && dragLimb?.isHand == true -> {
-                val r = com.example.data.IndoorRoutes.byId(activeIndoorRouteId!!)
-                val hp = limbs[dragLimb!!]?.position
-                val nearHold = hp?.let { p -> r.holds.minByOrNull { it.position.distanceTo(p) }?.takeIf { it.position.distanceTo(p) <= 0.28f } }
-                nearHold?.let { (evaluateEffectiveGrip(it.type.gripFor(true), isHand = true) * 100f).roundToInt() } ?: 0
-            }
-            else -> dragDirGrip?.let { (evaluateEffectiveGrip(it.grip, dragLimb?.isHand ?: true) * 100f).roundToInt() }
-        }
+        val readoutName = dragDirGrip?.featureName
+        val readoutGripPct = dragDirGrip?.let { (evaluateEffectiveGrip(it.grip, dragLimb?.isHand ?: true) * 100f).roundToInt() }
 
         return@synchronized PhysicsSnapshot(
             route = route,
@@ -2683,7 +2753,15 @@ class ClimbingPhysicsEngine(
                 calf = muscleCalfEnergy,
                 core = muscleCoreEnergy
             ),
-            fearPenalty = fearPenalty
+            fearPenalty = fearPenalty,
+            loweringProgress = loweringProgress,
+            loweringMood = loweringMood,
+            isFirstAscent = isFirstAscent,
+            hairVelX = hairVelX,
+            hairVelY = hairVelY,
+            hairSwayX = hairSwayX,
+            hairSwayY = hairSwayY,
+            hairBounce = hairBounce
         )
     }
 }

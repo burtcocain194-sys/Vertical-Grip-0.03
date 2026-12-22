@@ -2,15 +2,31 @@ package com.example.engine3d
 
 import com.example.R
 
-/**
- * Maps every outdoor rock route & career level directly onto the user's real Cretan/Mediterranean
- * rock photographs (Bilder 2–6):
- * - Bild 2 (`rock_photo_sandstone`): golden-tan honeycomb porous sandstone
- * - Bild 3 (`rock_photo_layered`): warm ochre layered coastal sandstone with pale salt streaks
- * - Bild 4 (`rock_photo_coastal_wet`): dark olive-brown wet coastal karst rock with barnacles
- * - Bild 5 (`rock_photo_kreta_cream`): bleached cream/ivory sharp Cretan limestone + rust weathering
- * - Bild 6 (`rock_photo_karst_arch`): sculpted pale-white/gray Cretan karst arch & deep shadow pockets
- */
+enum class NatureTreeStyle {
+    ALPINE_SPRUCE,
+    MEDITERRANEAN_PINE,
+    CANYON_JUNIPER,
+    DECIDUOUS_BIRCH
+}
+
+enum class WaterFeature {
+    NONE,
+    MOUNTAIN_LAKE,
+    WATERFALL_POOL,
+    COASTAL_SEA
+}
+
+data class CragNatureProfile(
+    val highlightBadge: String,
+    val treeStyle: NatureTreeStyle,
+    val waterFeature: WaterFeature,
+    val hasWaterfall: Boolean,
+    val skyZenith: Triple<Float, Float, Float>,
+    val skyHorizon: Triple<Float, Float, Float>,
+    val fogColor: Triple<Float, Float, Float>,
+    val groundTint: Triple<Float, Float, Float>
+)
+
 data class RockPhotoStyle(
     val primaryResId: Int,
     val secondaryResId: Int,
@@ -24,159 +40,233 @@ data class RockPhotoStyle(
 )
 
 object RockPhotoStyles {
-    fun forRouteId(routeId: String): RockPhotoStyle = when {
-        // Kletterplatz 1: Südsektor · Sonnenplatten (UIAA 3–5+) -> Warm golden honeycomb sandstone
-        routeId.startsWith("sp_") || routeId == "sonnenplatte" -> RockPhotoStyle(
+
+    fun natureForCragId(cragId: String): CragNatureProfile = when (cragId) {
+        "suedsektor" -> CragNatureProfile(
+            highlightBadge = "Kiefern & Wiese",
+            treeStyle = NatureTreeStyle.MEDITERRANEAN_PINE,
+            waterFeature = WaterFeature.MOUNTAIN_LAKE,
+            hasWaterfall = false,
+            skyZenith = Triple(0.14f, 0.44f, 0.84f),
+            skyHorizon = Triple(0.86f, 0.92f, 0.97f),
+            fogColor = Triple(0.68f, 0.81f, 0.92f),
+            groundTint = Triple(0.76f, 0.88f, 0.62f)
+        )
+        "westwand" -> CragNatureProfile(
+            highlightBadge = "Bergsee & Fichten",
+            treeStyle = NatureTreeStyle.ALPINE_SPRUCE,
+            waterFeature = WaterFeature.MOUNTAIN_LAKE,
+            hasWaterfall = false,
+            skyZenith = Triple(0.10f, 0.36f, 0.76f),
+            skyHorizon = Triple(0.82f, 0.90f, 0.97f),
+            fogColor = Triple(0.62f, 0.78f, 0.92f),
+            groundTint = Triple(0.68f, 0.84f, 0.60f)
+        )
+        "mittelpfeiler" -> CragNatureProfile(
+            highlightBadge = "Wasserfall & Moos",
+            treeStyle = NatureTreeStyle.DECIDUOUS_BIRCH,
+            waterFeature = WaterFeature.WATERFALL_POOL,
+            hasWaterfall = true,
+            skyZenith = Triple(0.13f, 0.42f, 0.80f),
+            skyHorizon = Triple(0.84f, 0.91f, 0.95f),
+            fogColor = Triple(0.66f, 0.80f, 0.89f),
+            groundTint = Triple(0.66f, 0.84f, 0.58f)
+        )
+        "ostgrotte" -> CragNatureProfile(
+            highlightBadge = "Grotte & Wasserfall",
+            treeStyle = NatureTreeStyle.ALPINE_SPRUCE,
+            waterFeature = WaterFeature.WATERFALL_POOL,
+            hasWaterfall = true,
+            skyZenith = Triple(0.12f, 0.30f, 0.58f),
+            skyHorizon = Triple(0.70f, 0.79f, 0.86f),
+            fogColor = Triple(0.55f, 0.67f, 0.78f),
+            groundTint = Triple(0.54f, 0.68f, 0.50f)
+        )
+        "alpengranit" -> CragNatureProfile(
+            highlightBadge = "Gletschersee & Wald",
+            treeStyle = NatureTreeStyle.ALPINE_SPRUCE,
+            waterFeature = WaterFeature.MOUNTAIN_LAKE,
+            hasWaterfall = true,
+            skyZenith = Triple(0.08f, 0.32f, 0.74f),
+            skyHorizon = Triple(0.78f, 0.88f, 0.98f),
+            fogColor = Triple(0.62f, 0.78f, 0.94f),
+            groundTint = Triple(0.62f, 0.78f, 0.58f)
+        )
+        "roter_canyon" -> CragNatureProfile(
+            highlightBadge = "Canyon & Oase",
+            treeStyle = NatureTreeStyle.CANYON_JUNIPER,
+            waterFeature = WaterFeature.MOUNTAIN_LAKE,
+            hasWaterfall = false,
+            skyZenith = Triple(0.16f, 0.44f, 0.84f),
+            skyHorizon = Triple(0.94f, 0.84f, 0.72f),
+            fogColor = Triple(0.84f, 0.74f, 0.64f),
+            groundTint = Triple(0.88f, 0.64f, 0.42f)
+        )
+        "basaltpfeiler" -> CragNatureProfile(
+            highlightBadge = "Hochland-Wasserfall",
+            treeStyle = NatureTreeStyle.ALPINE_SPRUCE,
+            waterFeature = WaterFeature.WATERFALL_POOL,
+            hasWaterfall = true,
+            skyZenith = Triple(0.14f, 0.30f, 0.52f),
+            skyHorizon = Triple(0.72f, 0.80f, 0.84f),
+            fogColor = Triple(0.58f, 0.68f, 0.74f),
+            groundTint = Triple(0.56f, 0.72f, 0.48f)
+        )
+        "gezeitenkarst" -> CragNatureProfile(
+            highlightBadge = "Türkise Küste",
+            treeStyle = NatureTreeStyle.MEDITERRANEAN_PINE,
+            waterFeature = WaterFeature.COASTAL_SEA,
+            hasWaterfall = false,
+            skyZenith = Triple(0.10f, 0.46f, 0.88f),
+            skyHorizon = Triple(0.78f, 0.92f, 0.98f),
+            fogColor = Triple(0.62f, 0.82f, 0.94f),
+            groundTint = Triple(0.74f, 0.80f, 0.62f)
+        )
+        "sonnenbogen" -> CragNatureProfile(
+            highlightBadge = "Goldbucht & Meer",
+            treeStyle = NatureTreeStyle.MEDITERRANEAN_PINE,
+            waterFeature = WaterFeature.COASTAL_SEA,
+            hasWaterfall = false,
+            skyZenith = Triple(0.14f, 0.48f, 0.90f),
+            skyHorizon = Triple(0.92f, 0.90f, 0.82f),
+            fogColor = Triple(0.76f, 0.84f, 0.90f),
+            groundTint = Triple(0.84f, 0.78f, 0.58f)
+        )
+        "salzgrat" -> CragNatureProfile(
+            highlightBadge = "Klippen & Brandung",
+            treeStyle = NatureTreeStyle.MEDITERRANEAN_PINE,
+            waterFeature = WaterFeature.COASTAL_SEA,
+            hasWaterfall = true,
+            skyZenith = Triple(0.09f, 0.42f, 0.86f),
+            skyHorizon = Triple(0.82f, 0.92f, 0.98f),
+            fogColor = Triple(0.64f, 0.82f, 0.94f),
+            groundTint = Triple(0.76f, 0.82f, 0.64f)
+        )
+        else -> CragNatureProfile(
+            highlightBadge = "Alpenwald & See",
+            treeStyle = NatureTreeStyle.ALPINE_SPRUCE,
+            waterFeature = WaterFeature.MOUNTAIN_LAKE,
+            hasWaterfall = true,
+            skyZenith = Triple(0.11f, 0.38f, 0.78f),
+            skyHorizon = Triple(0.84f, 0.92f, 0.98f),
+            fogColor = Triple(0.62f, 0.79f, 0.94f),
+            groundTint = Triple(0.72f, 0.86f, 0.60f)
+        )
+    }
+
+    fun forCragId(cragId: String): RockPhotoStyle = when (cragId) {
+        "suedsektor" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_sandstone,
             secondaryResId = R.drawable.rock_photo_layered,
-            tileScale = 0.28f,
+            tileScale = 0.24f,
             bumpStrength = 3.8f,
-            wetBaseHeight = 0f,
-            wetness = 0.04f,
-            tintR = 1.04f, tintG = 1.01f, tintB = 0.96f
-        )
-
-        // Kletterplatz 2: Westwand · Kalkkanten (UIAA 4–6+) -> Pale sculpted Cretan karst limestone
-        routeId.startsWith("kk_") || routeId == "kalkkante" -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_karst_arch,
-            secondaryResId = R.drawable.rock_photo_kreta_cream,
-            tileScale = 0.26f,
-            bumpStrength = 4.2f,
-            wetBaseHeight = 0f,
-            wetness = 0.06f,
-            tintR = 1.02f, tintG = 1.01f, tintB = 1.00f
-        )
-
-        // Kletterplatz 3: Mittelpfeiler · Risse (UIAA 5–7+) -> Layered ochre sandstone with salt streaks
-        routeId.startsWith("er_") || routeId == "eidechsenriss" -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_layered,
-            secondaryResId = R.drawable.rock_photo_sandstone,
-            tileScale = 0.27f,
-            bumpStrength = 3.6f,
-            wetBaseHeight = 0f,
-            wetness = 0.05f,
-            tintR = 1.03f, tintG = 0.99f, tintB = 0.94f
-        )
-
-        // Kletterplatz 4: Ostgrotte · Dächer (UIAA 5–8+) -> Dark wet coastal karst/volcanic overhang
-        routeId.startsWith("ad_") || routeId == "adlerdach" || routeId == "bergkoenig" -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_coastal_wet,
-            secondaryResId = R.drawable.rock_photo_karst_arch,
-            tileScale = 0.30f,
-            bumpStrength = 4.4f,
-            wetBaseHeight = 1.8f,
-            wetness = 0.30f,
-            tintR = 1.05f, tintG = 1.04f, tintB = 1.00f
-        )
-
-        // Kletterplatz 5: Alpengranit · Nordwand (UIAA 5–8) -> Crisp speckled alpine granite
-        routeId.startsWith("ag_") -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_alpine_granite,
-            secondaryResId = R.drawable.rock_photo_karst_arch,
-            tileScale = 0.28f,
-            bumpStrength = 4.3f,
-            wetBaseHeight = 0f,
-            wetness = 0.06f,
-            tintR = 1.02f, tintG = 1.03f, tintB = 1.05f
-        )
-
-        // Kletterplatz 6: Roter Canyon · Sandsteinturm (UIAA 4–7+) -> Warm terracotta Moab sandstone
-        routeId.startsWith("rc_") -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_red_canyon,
-            secondaryResId = R.drawable.rock_photo_sandstone,
-            tileScale = 0.27f,
-            bumpStrength = 4.1f,
             wetBaseHeight = 0f,
             wetness = 0.03f,
-            tintR = 1.04f, tintG = 0.99f, tintB = 0.95f
+            tintR = 1.04f, tintG = 1.01f, tintB = 0.95f
         )
-
-        // Kletterplatz 7: Basaltpfeiler · Vulkanwand (UIAA 6–9-) -> Moody hexagonal volcanic basalt columns
-        routeId.startsWith("bp_") -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_basalt_columns,
-            secondaryResId = R.drawable.rock_photo_coastal_wet,
-            tileScale = 0.29f,
-            bumpStrength = 4.6f,
-            wetBaseHeight = 0f,
-            wetness = 0.14f,
-            tintR = 1.08f, tintG = 1.08f, tintB = 1.10f
-        )
-
-        // Kletterplatz 8: Gezeitenkarst · Küstenwand (Foto 145057) -> Sharp porous wet coastal karst
-        routeId.startsWith("gk_") -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_tidepool_karst,
-            secondaryResId = R.drawable.rock_photo_coastal_wet,
-            tileScale = 0.28f,
-            bumpStrength = 4.5f,
-            wetBaseHeight = 2.0f,
-            wetness = 0.34f,
-            tintR = 1.02f, tintG = 1.02f, tintB = 1.03f
-        )
-
-        // Kletterplatz 9: Sonnenbogen · Goldsandstein (Foto 145140) -> Golden honeycomb arch sandstone
-        routeId.startsWith("sb_") -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_golden_arch,
-            secondaryResId = R.drawable.rock_photo_sandstone,
-            tileScale = 0.26f,
-            bumpStrength = 4.3f,
-            wetBaseHeight = 0f,
-            wetness = 0.04f,
-            tintR = 1.05f, tintG = 1.01f, tintB = 0.95f
-        )
-
-        // Kletterplatz 10: Salzgrat · Klippenwand (Blend of Fotos 145140 & 145057)
-        routeId.startsWith("sg_") -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_golden_arch,
-            secondaryResId = R.drawable.rock_photo_tidepool_karst,
-            tileScale = 0.27f,
-            bumpStrength = 4.6f,
-            wetBaseHeight = 1.5f,
-            wetness = 0.18f,
-            tintR = 1.03f, tintG = 1.00f, tintB = 0.98f
-        )
-
-        // Career Level 2: Bucht von Zakynthos (DWS) -> Bild 5 dry cream cliff above Bild 4 wet splash zone!
-        routeId == "karriere_l2_bucht" -> RockPhotoStyle(
-            primaryResId = R.drawable.rock_photo_kreta_cream,
-            secondaryResId = R.drawable.rock_photo_coastal_wet,
-            tileScale = 0.27f,
-            bumpStrength = 4.0f,
-            wetBaseHeight = 1.15f,
-            wetness = 0.10f,
-            tintR = 1.03f, tintG = 1.01f, tintB = 0.97f
-        )
-
-        // Career Level 5: Gipfelgrat Outdoor -> Bild 6 sculpted Cretan karst limestone
-        routeId == "karriere_l5_fels_pro" -> RockPhotoStyle(
+        "westwand" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_karst_arch,
-            secondaryResId = R.drawable.rock_photo_sandstone,
-            tileScale = 0.26f,
-            bumpStrength = 4.3f,
+            secondaryResId = R.drawable.rock_photo_kreta_cream,
+            tileScale = 0.22f,
+            bumpStrength = 4.2f,
             wetBaseHeight = 0f,
-            wetness = 0.08f,
+            wetness = 0.05f,
             tintR = 1.03f, tintG = 1.02f, tintB = 1.00f
         )
-
-        // Outdoor Boulder -> Bild 3 layered ochre sandstone
-        routeId == "boulder_outdoor" -> RockPhotoStyle(
+        "mittelpfeiler" -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_layered,
             secondaryResId = R.drawable.rock_photo_sandstone,
-            tileScale = 0.34f,
-            bumpStrength = 3.8f,
-            wetBaseHeight = 0f,
+            tileScale = 0.23f,
+            bumpStrength = 3.9f,
+            wetBaseHeight = 0.9f,
             wetness = 0.06f,
-            tintR = 1.02f, tintG = 0.99f, tintB = 0.95f
+            tintR = 1.02f, tintG = 0.98f, tintB = 0.92f
         )
-
-        // Default fallback -> Bild 2 warm golden sandstone
+        "ostgrotte" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_coastal_wet,
+            secondaryResId = R.drawable.rock_photo_karst_arch,
+            tileScale = 0.25f,
+            bumpStrength = 4.4f,
+            wetBaseHeight = 1.8f,
+            wetness = 0.24f,
+            tintR = 1.06f, tintG = 1.05f, tintB = 1.02f
+        )
+        "alpengranit" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_alpine_granite,
+            secondaryResId = R.drawable.rock_photo_karst_arch,
+            tileScale = 0.24f,
+            bumpStrength = 4.3f,
+            wetBaseHeight = 0.8f,
+            wetness = 0.06f,
+            tintR = 1.02f, tintG = 1.03f, tintB = 1.06f
+        )
+        "roter_canyon" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_red_canyon,
+            secondaryResId = R.drawable.rock_photo_sandstone,
+            tileScale = 0.22f,
+            bumpStrength = 4.2f,
+            wetBaseHeight = 0f,
+            wetness = 0.02f,
+            tintR = 1.06f, tintG = 0.99f, tintB = 0.94f
+        )
+        "basaltpfeiler" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_basalt_columns,
+            secondaryResId = R.drawable.rock_photo_coastal_wet,
+            tileScale = 0.24f,
+            bumpStrength = 4.5f,
+            wetBaseHeight = 1.1f,
+            wetness = 0.14f,
+            tintR = 1.06f, tintG = 1.07f, tintB = 1.10f
+        )
+        "gezeitenkarst" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_tidepool_karst,
+            secondaryResId = R.drawable.rock_photo_coastal_wet,
+            tileScale = 0.22f,
+            bumpStrength = 4.4f,
+            wetBaseHeight = 2.0f,
+            wetness = 0.26f,
+            tintR = 1.03f, tintG = 1.03f, tintB = 1.04f
+        )
+        "sonnenbogen" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_golden_arch,
+            secondaryResId = R.drawable.rock_photo_sandstone,
+            tileScale = 0.21f,
+            bumpStrength = 4.3f,
+            wetBaseHeight = 0f,
+            wetness = 0.03f,
+            tintR = 1.05f, tintG = 1.01f, tintB = 0.94f
+        )
+        "salzgrat" -> RockPhotoStyle(
+            primaryResId = R.drawable.rock_photo_golden_arch,
+            secondaryResId = R.drawable.rock_photo_tidepool_karst,
+            tileScale = 0.22f,
+            bumpStrength = 4.6f,
+            wetBaseHeight = 1.6f,
+            wetness = 0.16f,
+            tintR = 1.04f, tintG = 1.01f, tintB = 0.98f
+        )
         else -> RockPhotoStyle(
             primaryResId = R.drawable.rock_photo_sandstone,
             secondaryResId = R.drawable.rock_photo_kreta_cream,
-            tileScale = 0.28f,
-            bumpStrength = 3.8f,
+            tileScale = 0.23f,
+            bumpStrength = 4.0f,
             wetBaseHeight = 0f,
-            wetness = 0.05f
+            wetness = 0.04f
         )
+    }
+
+    fun forRouteId(routeId: String): RockPhotoStyle = when {
+        routeId.startsWith("sp_") -> forCragId("suedsektor")
+        routeId.startsWith("kk_") -> forCragId("westwand")
+        routeId.startsWith("er_") -> forCragId("mittelpfeiler")
+        routeId.startsWith("ad_") -> forCragId("ostgrotte")
+        routeId.startsWith("ag_") -> forCragId("alpengranit")
+        routeId.startsWith("rc_") -> forCragId("roter_canyon")
+        routeId.startsWith("bp_") -> forCragId("basaltpfeiler")
+        routeId.startsWith("gk_") -> forCragId("gezeitenkarst")
+        routeId.startsWith("sb_") -> forCragId("sonnenbogen")
+        routeId.startsWith("sg_") -> forCragId("salzgrat")
+        else -> forCragId("suedsektor")
     }
 
     val allResIds: List<Int> = listOf(

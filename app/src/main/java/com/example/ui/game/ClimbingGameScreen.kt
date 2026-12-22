@@ -74,22 +74,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.IndoorRoutes
-import com.example.engine3d.EnvironmentRenderer
 import com.example.engine3d.RenderOverlayState
 import com.example.engine3d.RockSurfaceField
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import com.example.model.CareerLevelDef
 import com.example.model.CharacterVisualProfile
 import com.example.model.ClimbPhase
 import com.example.model.ClimbTrainingReport
 import com.example.model.HeartRateZone
+import com.example.model.LoweringMood
 import com.example.model.MuscleGroup
 import com.example.model.ClimbingEvent
-import com.example.model.EnvironmentTheme
 import com.example.model.LimbType
 import com.example.model.PhysicsSnapshot
+import com.example.model.SkillType
 import com.example.model.TrainingCategoryScore
 import com.example.model.Vec2
 import com.example.ui.formatClimbTime
@@ -122,11 +120,11 @@ fun ClimbingGameScreen(
     snapshot: PhysicsSnapshot,
     events: SharedFlow<ClimbingEvent>,
     isNewBest: Boolean,
+    isFirstAscent: Boolean,
     showFirstTip: Boolean,
     showGripHeatmap: Boolean,
     orbitYawDeg: Float,
     orbitPitchDeg: Float,
-    careerLevel: CareerLevelDef?,
     characterVisual: CharacterVisualProfile?,
     trainingReport: ClimbTrainingReport? = null,
     onPhysicsStep: (Float) -> PhysicsSnapshot,
@@ -140,9 +138,11 @@ fun ClimbingGameScreen(
     onOrbitDrag: (Float, Float) -> Unit,
     onResetOrbit: () -> Unit,
     onDismissFirstTip: () -> Unit,
+    onSkipLowering: () -> Unit,
     onResumeFromBolt: () -> Unit,
     onRestart: () -> Unit,
     onNextRoute: () -> Unit,
+    onReturnToCrag: () -> Unit,
     onBack: () -> Unit,
     onOpenGuide: () -> Unit
 ) {
@@ -158,7 +158,8 @@ fun ClimbingGameScreen(
                 is ClimbingEvent.BoltClipped -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 is ClimbingEvent.LimbSlipped,
                 ClimbingEvent.FallStarted -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                ClimbingEvent.SummitReached -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                ClimbingEvent.SummitReached,
+                is ClimbingEvent.LoweringStarted -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 else -> Unit
             }
         }
@@ -282,19 +283,20 @@ fun ClimbingGameScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = (careerLevel?.title ?: snapshot.route.name).uppercase(),
+                                text = snapshot.route.name.uppercase(),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = ChalkWhite
+                                color = ChalkWhite,
+                                maxLines = 1
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
-                                color = if (careerLevel != null) CarabinerGold else SafetyOrange
+                                color = SafetyOrange
                             ) {
                                 Text(
-                                    text = if (careerLevel != null) "L${careerLevel.levelNumber}" else snapshot.route.grade,
+                                    text = snapshot.route.grade,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (careerLevel != null) SlateDeep else ChalkWhite,
+                                    color = ChalkWhite,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
@@ -359,27 +361,12 @@ fun ClimbingGameScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = if (snapshot.environmentTheme == EnvironmentTheme.PLAYGROUND_PYRAMID) {
-                                "SEILNETZ"
-                            } else {
-                                "${snapshot.surfaceSlopeDegrees}°"
-                            },
+                            text = "${snapshot.surfaceSlopeDegrees}°",
                             style = MaterialTheme.typography.labelSmall,
                             color = slopeColor
                         )
                         if (snapshot.hasClippingUI && totalIntermediate > 0) {
                             Text("  ·  EXEN $clippedIntermediate/$totalIntermediate", style = MaterialTheme.typography.labelSmall, color = SandMuted)
-                        }
-                        if (snapshot.activeIndoorRouteId != null) {
-                            val rDef = IndoorRoutes.byId(snapshot.activeIndoorRouteId)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(rDef.hex))
-                            )
-                            Text(" ${rDef.name} (${rDef.uiaaGrade})", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
                         }
                         val hrColor = when (snapshot.heartRateZone) {
                             HeartRateZone.OPTIMAL -> GripExcellent
@@ -417,28 +404,24 @@ fun ClimbingGameScreen(
                     }
                 }
 
-                // Show Grip Heatmap Analysis only on natural rock cliff themes (NO Pinsel, NO Camera View buttons!)
-                if (snapshot.environmentTheme != EnvironmentTheme.PLAYGROUND_PYRAMID &&
-                    !EnvironmentRenderer.isIndoor(snapshot.environmentTheme)
+                // Grip Heatmap Analysis toggle on outdoor rock cliffs
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showGripHeatmap) GripExcellent.copy(alpha = 0.90f) else SlateDeep.copy(alpha = 0.80f),
+                    border = BorderStroke(1.dp, if (showGripHeatmap) GripExcellent else Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleGripHeatmap)
+                        .testTag("tool_analysis_button")
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (showGripHeatmap) GripExcellent.copy(alpha = 0.90f) else SlateDeep.copy(alpha = 0.80f),
-                        border = BorderStroke(1.dp, if (showGripHeatmap) GripExcellent else Color.White.copy(alpha = 0.14f)),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onToggleGripHeatmap)
-                            .testTag("tool_analysis_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp)
-                        ) {
-                            Icon(Icons.Filled.Layers, stringResource(R.string.tool_analysis), tint = if (showGripHeatmap) SlateDeep else ChalkWhite, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.tool_analysis), style = MaterialTheme.typography.labelSmall, color = if (showGripHeatmap) SlateDeep else ChalkWhite)
-                        }
+                        Icon(Icons.Filled.Layers, stringResource(R.string.tool_analysis), tint = if (showGripHeatmap) SlateDeep else ChalkWhite, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.tool_analysis), style = MaterialTheme.typography.labelSmall, color = if (showGripHeatmap) SlateDeep else ChalkWhite)
                     }
                 }
             }
@@ -488,7 +471,7 @@ fun ClimbingGameScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 )
             }
-        } else if (featureName != null && gripPct != null && snapshot.phase == ClimbPhase.CLIMBING && snapshot.environmentTheme != EnvironmentTheme.PLAYGROUND_PYRAMID) {
+        } else if (featureName != null && gripPct != null && snapshot.phase == ClimbPhase.CLIMBING) {
             val gCol = when {
                 gripPct >= 72 -> GripExcellent
                 gripPct >= 48 -> GripModerate
@@ -717,8 +700,6 @@ fun ClimbingGameScreen(
                     Text("Hand/Fuß ziehen · Mittig wischen für Kamera (2× Tippen = Reset)", style = MaterialTheme.typography.labelSmall, color = ChalkWhite, textAlign = TextAlign.Center)
                     if (snapshot.hasClippingUI) {
                         Text("An Exen: Vom Seil unten schräg auf RH/LH wischen → Seilspitze von außen gegen den Schnapper drücken", style = MaterialTheme.typography.labelSmall, color = CarabinerGold, textAlign = TextAlign.Center)
-                    } else if (snapshot.environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE) {
-                        Text("Suche Kanten im Fels und erreiche den Vorsprung!", style = MaterialTheme.typography.labelSmall, color = CarabinerGold)
                     }
                 }
             }
@@ -731,7 +712,7 @@ fun ClimbingGameScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
         ) {
-            val isWater = snapshot.fellInWater || snapshot.environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE
+            val isWater = snapshot.fellInWater
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = SlateSurface.copy(alpha = 0.96f),
@@ -790,79 +771,195 @@ fun ClimbingGameScreen(
             }
         }
 
-        // 5. Summit / Career Milestone Overlay Card (Eltern-Lob, Water Jump, Vorstieg-Schein, etc.)
+        // 4b. Animated 3D Lowering ("Ablassen") Overlay
+        AnimatedVisibility(
+            visible = snapshot.phase == ClimbPhase.LOWERING,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            val moodAccent = when (snapshot.loweringMood) {
+                LoweringMood.EXHAUSTED_LIMP -> GripOverhang
+                LoweringMood.CELEBRATING -> CarabinerGold
+                LoweringMood.CALM_ROUTINE -> GripExcellent
+            }
+            val moodTitle = when (snapshot.loweringMood) {
+                LoweringMood.EXHAUSTED_LIMP -> "Völlig ausgepowert!"
+                LoweringMood.CELEBRATING -> if (snapshot.isFirstAscent || isFirstAscent) "Erstbegehung geschafft!" else "Was für eine Route!"
+                LoweringMood.CALM_ROUTINE -> "Sauber abgelassen"
+            }
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = SlateDeep.copy(alpha = 0.88f),
+                border = BorderStroke(1.5.dp, moodAccent.copy(alpha = 0.80f)),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("lowering_overlay")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = moodTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = moodAccent
+                            )
+                            Text(
+                                text = "${snapshot.loweringMood.badge} · Ablassen ${(snapshot.loweringProgress * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SandMuted
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSkipLowering,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ChalkWhite.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("skip_lowering_button")
+                        ) {
+                            Text("Überspringen", color = ChalkWhite, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { snapshot.loweringProgress.coerceIn(0f, 1f) },
+                        color = moodAccent,
+                        trackColor = ChalkWhite.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                }
+            }
+        }
+
+        // 5. Post-Climb Evaluation Overlay Card (Performance Score, UIAA Grade Recommendation & Skill Deltas)
         AnimatedVisibility(
             visible = snapshot.phase == ClimbPhase.SUMMIT,
             enter = fadeIn() + scaleIn(initialScale = 0.90f),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
         ) {
+            val report = trainingReport
+            val showFirstAscent = isFirstAscent || (report?.isFirstAscent == true)
+            val perfColor = when {
+                (report?.performanceScore ?: 70) >= 82 -> GripExcellent
+                (report?.performanceScore ?: 70) >= 58 -> CarabinerGold
+                else -> SafetyOrange
+            }
+
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = SlateSurface.copy(alpha = 0.97f),
                 border = BorderStroke(1.dp, SlateBorder),
                 shadowElevation = 14.dp,
                 modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .padding(horizontal = 18.dp, vertical = 18.dp)
                     .fillMaxWidth()
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .verticalScroll(rememberScrollState())
-                        .padding(20.dp)
+                        .padding(18.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(56.dp).clip(CircleShape).background(CarabinerGold.copy(alpha = 0.22f))) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(perfColor.copy(alpha = 0.22f))
+                    ) {
                         Icon(
-                            if (snapshot.environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE) Icons.Filled.Water else Icons.Filled.EmojiEvents,
-                            null,
-                            tint = CarabinerGold,
+                            imageVector = Icons.Filled.EmojiEvents,
+                            contentDescription = "Auswertung",
+                            tint = perfColor,
                             modifier = Modifier.size(30.dp)
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    if (isNewBest || careerLevel != null || (trainingReport?.hasEarnedProgress == true)) {
-                        Surface(shape = RoundedCornerShape(6.dp), color = CarabinerGold) {
-                            Text(
-                                text = when {
-                                    careerLevel != null -> "LEVEL ${careerLevel.levelNumber} · +${"%.1f".format(trainingReport?.totalGain ?: 0f)} SKILL-PKT"
-                                    isNewBest -> "${stringResource(R.string.new_best)} · Ø ${trainingReport?.overallScore ?: 0}%"
-                                    else -> "TRAINING · Ø ${trainingReport?.overallScore ?: 0}% · +${"%.1f".format(trainingReport?.totalGain ?: 0f)}"
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = SlateDeep,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showFirstAscent) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = CarabinerGold) {
+                                Text(
+                                    text = "ERSTBEGEHUNG",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = SlateDeep,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        if (isNewBest) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = GripExcellent) {
+                                Text(
+                                    text = stringResource(R.string.new_best),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = SlateDeep,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = careerLevel?.completionTitle ?: stringResource(R.string.summit_reached),
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        text = report?.performanceLabel ?: stringResource(R.string.summit_reached),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = ChalkWhite,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = careerLevel?.completionMessage ?: "${snapshot.route.name} · UIAA ${snapshot.route.grade}",
+                        text = "${snapshot.route.name} · UIAA ${snapshot.route.grade}",
                         style = MaterialTheme.typography.bodySmall,
                         color = SandMuted,
                         textAlign = TextAlign.Center
                     )
+                    if (!report?.performanceDetail.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = report!!.performanceDetail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChalkWhite.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    // Core KPI strip
                     Row(
                         horizontalArrangement = Arrangement.SpaceEvenly,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SlateDeep).padding(vertical = 10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SlateDeep)
+                            .padding(vertical = 10.dp)
                     ) {
+                        SummitStat("Leistung", "${report?.performanceScore ?: 0}/100")
                         SummitStat(stringResource(R.string.label_time), formatClimbTime(snapshot.elapsedMs))
                         SummitStat(stringResource(R.string.label_falls), snapshot.falls.toString())
                         SummitStat("Energie", "${snapshot.averageStamina.roundToInt()}%")
                     }
 
-                    if (trainingReport != null && trainingReport.categories.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        TrainingReportSection(report = trainingReport)
+                    if (report != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        EvaluationSkillMatchSection(report = report)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TrainingReportSection(report = report)
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -870,15 +967,14 @@ fun ClimbingGameScreen(
                         onClick = onNextRoute,
                         colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("summit_next_route_button")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("summit_next_route_button")
                     ) {
                         Text(
-                            text = when {
-                                careerLevel != null && careerLevel.levelNumber < 5 -> "Nächstes Karriere-Level"
-                                careerLevel != null -> "Zur Karriere-Übersicht"
-                                else -> stringResource(R.string.next_route)
-                            },
-                            style = MaterialTheme.typography.labelLarge
+                            text = stringResource(R.string.next_route),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -887,21 +983,86 @@ fun ClimbingGameScreen(
                             onClick = onRestart,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, SlateBorder),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("summit_restart_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("summit_restart_button")
                         ) {
-                            Text(stringResource(R.string.restart_route), color = ChalkWhite)
+                            Text("Nochmal", color = ChalkWhite)
                         }
                         OutlinedButton(
-                            onClick = onBack,
+                            onClick = onReturnToCrag,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, SlateBorder),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("summit_routes_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("summit_routes_button")
                         ) {
-                            Text("Zurück", color = ChalkWhite)
+                            Text("Zur 3D-Felsansicht", color = ChalkWhite, maxLines = 1, fontSize = 12.sp)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EvaluationSkillMatchSection(report: ClimbTrainingReport) {
+    val rec = report.gradeRecommendation
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SlateDeep.copy(alpha = 0.90f))
+            .padding(12.dp)
+            .testTag("evaluation_skill_match_card")
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "SKILLS VS. ROUTE",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = CarabinerGold
+            )
+            Text(
+                text = "Eff. ${report.climberEffectiveSkill} · Empf. ${report.routeRecommendedSkill}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = ChalkWhite
+            )
+        }
+        if (rec != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                RecChip("Komfort", rec.comfortRange.removePrefix("UIAA "), GripExcellent, Modifier.weight(1f))
+                RecChip("Optimal", rec.optimalRange.removePrefix("UIAA "), CarabinerGold, Modifier.weight(1f))
+                RecChip("Limit", rec.challengeRange.removePrefix("UIAA "), SafetyOrange, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = SandMuted)
+            Text(value, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp), color = color)
         }
     }
 }
@@ -936,7 +1097,7 @@ private fun TrainingReportSection(report: ClimbTrainingReport) {
         report.categories.forEach { cat ->
             TrainingCategoryRow(cat)
         }
-        if (report.avgHeartRateBpm > 0f || report.fatDeltaKg != 0f) {
+        if (report.avgHeartRateBpm > 0 || report.fatDeltaKg != 0f) {
             Spacer(modifier = Modifier.height(2.dp))
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -963,7 +1124,49 @@ private fun TrainingReportSection(report: ClimbTrainingReport) {
                 )
             }
         }
-        if (report.muscleGains.isNotEmpty()) {
+        // Vorher -> Nachher deltas for all 7 skills
+        val before = report.beforeSkills
+        val after = report.afterSkills
+        if (before != null && after != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "SKILLS VORHER → NACHHER",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                color = SandMuted
+            )
+            val displaySkills = listOf(
+                SkillType.AUSDAUER,
+                SkillType.KRAFT,
+                SkillType.GELENKIGKEIT,
+                SkillType.BALANCE,
+                SkillType.GRIFFKRAFT,
+                SkillType.KONZENTRATION,
+                SkillType.MUT
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                displaySkills.forEach { st ->
+                    val bVal = before[st]
+                    val aVal = after[st]
+                    val delta = aVal - bVal
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(st.displayName, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = SandMuted)
+                        Text(
+                            text = "${"%.1f".format(bVal)} → ${"%.1f".format(aVal)}" +
+                                if (delta >= 0.05f) " (+${"%.1f".format(delta)})" else "",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (delta >= 0.05f) FontWeight.Bold else FontWeight.Normal
+                            ),
+                            color = if (delta >= 0.05f) GripExcellent else ChalkWhite
+                        )
+                    }
+                }
+            }
+        }
+        if (report.muscleGains.isNotEmpty() || (before != null && after != null)) {
             Spacer(modifier = Modifier.height(2.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -971,13 +1174,7 @@ private fun TrainingReportSection(report: ClimbTrainingReport) {
             ) {
                 MuscleGroup.entries.forEach { group ->
                     val g = report.muscleGains[group] ?: 0f
-                    val short = when (group) {
-                        MuscleGroup.UNTERARM -> "UA"
-                        MuscleGroup.OBERARM -> "OA"
-                        MuscleGroup.OBERSCHENKEL -> "OS"
-                        MuscleGroup.WADEN -> "WD"
-                        MuscleGroup.RUMPF -> "RU"
-                    }
+                    val afterVal = after?.getMuscle(group)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = SlateCard.copy(alpha = 0.7f),
@@ -987,11 +1184,18 @@ private fun TrainingReportSection(report: ClimbTrainingReport) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)
                         ) {
-                            Text(short, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = SandMuted)
+                            Text(group.shortName, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = SandMuted)
+                            if (afterVal != null) {
+                                Text(
+                                    text = "${afterVal.roundToInt()}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = ChalkWhite
+                                )
+                            }
                             Text(
                                 text = "+${"%.1f".format(g)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = if (g >= 0.4f) GripExcellent else CarabinerGold
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = if (g >= 0.2f) GripExcellent else CarabinerGold
                             )
                         }
                     }

@@ -338,9 +338,23 @@ class SlacklineGLRenderer(
         drawSphere(su, lSh3, shoulderRad * 1.04f, pal.sleeveR, pal.sleeveG, pal.sleeveB, 0.86f)
         drawSphere(su, rSh3, shoulderRad * 1.04f, pal.sleeveR, pal.sleeveG, pal.sleeveB, 0.86f)
 
-        // Shared Sculpted Head, Hair, Beard & Helmet
+        // Shared Sculpted Head, Hair, Glasses & Beard
         drawCylSegment(su, neckBase3, head3 + Vec3(0f, -0.05f * headMult, 0f), 0.046f * pelvisBulk, skinR, skinG, skinB, 0.78f)
-        LowPolyCharacterRenderer.drawDetailedHead(charMeshes, head3, headMult, -1f, pal, dMesh, dBox, dCyl)
+        LowPolyCharacterRenderer.drawDetailedHead(
+            meshes = charMeshes,
+            headPos = head3,
+            headMult = headMult,
+            faceSignZ = -1f,
+            palette = pal,
+            drawMesh = dMesh,
+            drawBox = dBox,
+            drawCyl = dCyl,
+            drawEllipsoid = dEll,
+            hairSwayX = st.torsoTilt * 0.45f,
+            hairSwayY = 0f,
+            hairBounce = kotlin.math.abs(st.torsoTilt) * 0.3f,
+            elapsedSec = st.elapsedSec
+        )
 
         // SLIGHTLY RAISED ATHLETIC BALANCING ARMS (responding directly to center ARME stick!)
         val upperLen = 0.35f * hs

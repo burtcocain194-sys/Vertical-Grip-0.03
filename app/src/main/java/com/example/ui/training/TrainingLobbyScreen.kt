@@ -26,10 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Forest
-import androidx.compose.material.icons.filled.HomeWork
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,7 +46,6 @@ import com.example.ui.theme.CarabinerGold
 import com.example.ui.theme.ChalkWhite
 import com.example.ui.theme.GripExcellent
 import com.example.ui.theme.GripModerate
-import com.example.ui.theme.SafetyOrange
 import com.example.ui.theme.SandMuted
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateCard
@@ -60,10 +56,7 @@ import kotlin.math.roundToInt
 fun TrainingLobbyScreen(
     characterName: String,
     skills: CharacterSkills,
-    vorstiegUnlocked: Boolean,
     banner: String?,
-    onStartBoulder: (indoor: Boolean) -> Unit,
-    onStartLeadBelay: () -> Unit,
     onStartSlackline: () -> Unit,
     onStartReaction: () -> Unit,
     onStartTreadmill: () -> Unit,
@@ -85,8 +78,16 @@ fun TrainingLobbyScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = ChalkWhite)
                 }
                 Column {
-                    Text("TRAININGSLOBBY", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), color = ChalkWhite)
-                    Text("$characterName · Minispiele für Skill-Entwicklung", style = MaterialTheme.typography.labelSmall, color = SandMuted)
+                    Text(
+                        "TRAINING",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = ChalkWhite
+                    )
+                    Text(
+                        "$characterName · Optionale Minispiele",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SandMuted
+                    )
                 }
             }
         }
@@ -109,39 +110,6 @@ fun TrainingLobbyScreen(
             }
         }
 
-        item {
-            TrainingCard(
-                icon = Icons.Filled.VerifiedUser,
-                accent = if (vorstiegUnlocked) GripExcellent else CarabinerGold,
-                title = "Vorstieg-Sicherung (Mammut Smart)",
-                subtitle = "FPV-Prüfung 1 · Seilstrang rechts halten & 2 Stürze fangen",
-                skillBadge = if (vorstiegUnlocked) "VORSTIEGSCHEIN ✓" else "PRÜFUNG 1 / 2",
-                onClick = onStartLeadBelay,
-                testTag = "training_lead_belay"
-            )
-        }
-        item {
-            TrainingCard(
-                icon = Icons.Filled.HomeWork,
-                accent = SafetyOrange,
-                title = "Freies Bouldern · Indoor",
-                subtitle = "Ohne Seil in der Halle — trainiert alle Skills",
-                skillBadge = "ALLE SKILLS",
-                onClick = { onStartBoulder(true) },
-                testTag = "training_boulder_indoor"
-            )
-        }
-        item {
-            TrainingCard(
-                icon = Icons.Filled.Forest,
-                accent = GripExcellent,
-                title = "Freies Bouldern · Outdoor",
-                subtitle = "Naturblock im Wald — ganzheitliches Training",
-                skillBadge = "ALLE SKILLS",
-                onClick = { onStartBoulder(false) },
-                testTag = "training_boulder_outdoor"
-            )
-        }
         item {
             TrainingCard(
                 icon = Icons.Filled.Balance,

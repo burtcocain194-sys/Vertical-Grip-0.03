@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine3d.ClimbingGLRenderer
+import com.example.engine3d.CragRouteMarkerPos
 import com.example.engine3d.RenderOverlayState
 import com.example.engine3d.RockSurfaceField
 import com.example.engine3d.Vec3
@@ -28,6 +29,7 @@ fun ClimbingGLView(
     onOrbitDrag: (deltaYawDeg: Float, deltaPitchDeg: Float) -> Unit,
     onResetOrbit: () -> Unit,
     onTapWallPlane: ((Vec3) -> Unit)? = null,
+    onCragMarkersProjected: ((List<CragRouteMarkerPos>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -39,6 +41,10 @@ fun ClimbingGLView(
 
     LaunchedEffect(onPhysicsStep) {
         renderer.setPhysicsStepper(onPhysicsStep)
+    }
+
+    LaunchedEffect(onCragMarkersProjected) {
+        renderer.setMarkerProjectionCallback(onCragMarkersProjected)
     }
 
     LaunchedEffect(surfaceField) {

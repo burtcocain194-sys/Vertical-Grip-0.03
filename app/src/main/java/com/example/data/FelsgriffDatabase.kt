@@ -14,6 +14,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.model.CareerCatalog
 import com.example.model.CharacterSkills
+import com.example.model.MuscleGroup
 import com.example.model.SkillType
 import kotlinx.coroutines.flow.Flow
 
@@ -29,44 +30,48 @@ data class RouteRecord(
 @Entity(tableName = "career_characters")
 data class CareerCharacterEntity(
     @PrimaryKey val characterId: String,
-    val unlockedLevel: Int = 1,
+    val unlockedLevel: Int = 5,
     val completedLevels: Int = 0,
-    val ausdauer: Float = 18f,
-    val kraft: Float = 18f,
-    val gelenkigkeit: Float = 18f,
-    val mut: Float = 18f,
-    val balance: Float = 18f,
-    val griffkraft: Float = 18f,
-    val konzentration: Float = 18f,
-    val gewicht: Float = 72f,
-    val muskelUnterarm: Float = 18f,
-    val muskelOberarm: Float = 18f,
-    val muskelOberschenkel: Float = 18f,
-    val muskelWaden: Float = 18f,
-    val muskelRumpf: Float = 18f,
+    val ausdauer: Float = 8f,
+    val kraft: Float = 10f,
+    val gelenkigkeit: Float = 8f,
+    val mut: Float = 8f,
+    val balance: Float = 8f,
+    val griffkraft: Float = 8f,
+    val konzentration: Float = 8f,
+    val gewicht: Float = 78f,
+    val muskelUnterarm: Float = 10f,
+    val muskelOberarm: Float = 10f,
+    val muskelOberschenkel: Float = 10f,
+    val muskelWaden: Float = 10f,
+    val muskelRumpf: Float = 10f,
     val fatKg: Float = 8.5f,
     val lastClimbedAtMs: Long = 0L,
-    val vorstiegUnlocked: Boolean = false,
-    val belayExamPassed: Boolean = false,
-    val leadClipExamPassed: Boolean = false,
+    val vorstiegUnlocked: Boolean = true,
+    val belayExamPassed: Boolean = true,
+    val leadClipExamPassed: Boolean = true,
     val isActive: Boolean = false
 ) {
-    fun toSkills(): CharacterSkills = CharacterSkills(
-        ausdauer = ausdauer,
-        kraft = (muskelUnterarm + muskelOberarm + muskelOberschenkel + muskelWaden + muskelRumpf) / 5f,
-        gelenkigkeit = gelenkigkeit,
-        mut = mut,
-        balance = balance,
-        griffkraft = griffkraft,
-        konzentration = konzentration,
-        gewicht = gewicht,
-        muskelUnterarm = muskelUnterarm,
-        muskelOberarm = muskelOberarm,
-        muskelOberschenkel = muskelOberschenkel,
-        muskelWaden = muskelWaden,
-        muskelRumpf = muskelRumpf,
-        fatKg = fatKg
-    )
+    fun toSkills(): CharacterSkills {
+        val charDef = CareerCatalog.characterById(characterId)
+        val raw = CharacterSkills(
+            ausdauer = ausdauer,
+            kraft = (muskelUnterarm + muskelOberarm + muskelOberschenkel + muskelWaden + muskelRumpf) / 5f,
+            gelenkigkeit = gelenkigkeit,
+            mut = mut,
+            balance = balance,
+            griffkraft = griffkraft,
+            konzentration = konzentration,
+            gewicht = gewicht,
+            muskelUnterarm = muskelUnterarm,
+            muskelOberarm = muskelOberarm,
+            muskelOberschenkel = muskelOberschenkel,
+            muskelWaden = muskelWaden,
+            muskelRumpf = muskelRumpf,
+            fatKg = fatKg
+        )
+        return raw.withSyncedWeight(charDef.baseBodyKg, charDef.heightScale)
+    }
 }
 
 @Dao
@@ -98,7 +103,7 @@ interface CareerDao {
 
 @Database(
     entities = [RouteRecord::class, CareerCharacterEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class FelsgriffDatabase : RoomDatabase() {
@@ -155,16 +160,17 @@ abstract class FelsgriffDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE career_characters ADD COLUMN muskelRumpf REAL NOT NULL DEFAULT 18.0")
                 db.execSQL("ALTER TABLE career_characters ADD COLUMN fatKg REAL NOT NULL DEFAULT 8.5")
                 db.execSQL("ALTER TABLE career_characters ADD COLUMN lastClimbedAtMs INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(
-                    """
-                    UPDATE career_characters
-                    SET muskelUnterarm = kraft,
-                        muskelOberarm = kraft,
-                        muskelOberschenkel = kraft,
-                        muskelWaden = kraft,
-                        muskelRumpf = kraft
-                    """.trimIndent()
-                )
+            }
+        }
+
+        /**
+         * Clean migration to free outdoor climbing with the 4 custom characters (julia, sunny, johnny, gary).
+         * Keeps all 80 outdoor route_records intact (for best times & first-ascent detection).
+         */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM career_characters WHERE characterId NOT IN ('julia', 'sunny', 'johnny', 'gary')")
+                db.execSQL("DELETE FROM route_records WHERE routeId LIKE 'karriere_%' OR routeId LIKE 'boulder_%'")
             }
         }
 
@@ -175,7 +181,7 @@ abstract class FelsgriffDatabase : RoomDatabase() {
                     FelsgriffDatabase::class.java,
                     "felsgriff_logbook.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -190,8 +196,10 @@ class RouteProgressRepository(private val dao: RouteRecordDao) {
         dao.upsert(existing.copy(totalAttempts = existing.totalAttempts + 1))
     }
 
-    suspend fun recordSummit(routeId: String, timeMs: Long, falls: Int): Boolean {
+    /** Returns Pair(isNewBest, isFirstAscent). */
+    suspend fun recordSummit(routeId: String, timeMs: Long, falls: Int): Pair<Boolean, Boolean> {
         val existing = dao.getByRouteId(routeId) ?: RouteRecord(routeId = routeId)
+        val isFirstAscent = existing.completedCount == 0
         val isNewBest = existing.bestTimeMs == null || timeMs < existing.bestTimeMs
         val updatedBestFalls = when {
             existing.bestFalls == null -> falls
@@ -205,7 +213,7 @@ class RouteProgressRepository(private val dao: RouteRecordDao) {
                 completedCount = existing.completedCount + 1
             )
         )
-        return isNewBest
+        return isNewBest to isFirstAscent
     }
 }
 
@@ -213,32 +221,41 @@ class CareerRepository(private val dao: CareerDao) {
     val allCharacters: Flow<List<CareerCharacterEntity>> = dao.observeAll()
 
     private fun entityWithSkills(
+        characterId: String,
         existing: CareerCharacterEntity,
         skills: CharacterSkills,
         lastClimbedAtMs: Long = existing.lastClimbedAtMs
-    ): CareerCharacterEntity = existing.copy(
-        ausdauer = skills.ausdauer,
-        kraft = skills.muscleAverage,
-        gelenkigkeit = skills.gelenkigkeit,
-        mut = skills.mut,
-        balance = skills.balance,
-        griffkraft = skills.griffkraft,
-        konzentration = skills.konzentration,
-        gewicht = skills.bodyWeightKg(),
-        muskelUnterarm = skills.muskelUnterarm,
-        muskelOberarm = skills.muskelOberarm,
-        muskelOberschenkel = skills.muskelOberschenkel,
-        muskelWaden = skills.muskelWaden,
-        muskelRumpf = skills.muskelRumpf,
-        fatKg = skills.fatKg,
-        lastClimbedAtMs = lastClimbedAtMs
-    )
+    ): CareerCharacterEntity {
+        val c = CareerCatalog.characterById(characterId)
+        val synced = skills.withSyncedWeight(c.baseBodyKg, c.heightScale)
+        return existing.copy(
+            ausdauer = synced.ausdauer,
+            kraft = synced.muscleAverage,
+            gelenkigkeit = synced.gelenkigkeit,
+            mut = synced.mut,
+            balance = synced.balance,
+            griffkraft = synced.griffkraft,
+            konzentration = synced.konzentration,
+            gewicht = synced.gewicht,
+            muskelUnterarm = synced.muskelUnterarm,
+            muskelOberarm = synced.muskelOberarm,
+            muskelOberschenkel = synced.muskelOberschenkel,
+            muskelWaden = synced.muskelWaden,
+            muskelRumpf = synced.muskelRumpf,
+            fatKg = synced.fatKg,
+            lastClimbedAtMs = lastClimbedAtMs,
+            vorstiegUnlocked = true,
+            belayExamPassed = true,
+            leadClipExamPassed = true
+        )
+    }
 
     private fun defaultEntity(characterId: String, active: Boolean = false): CareerCharacterEntity {
-        val base = CareerCatalog.characterById(characterId).baseSkills
+        val c = CareerCatalog.characterById(characterId)
+        val base = c.baseSkills.withSyncedWeight(c.baseBodyKg, c.heightScale)
         return CareerCharacterEntity(
-            characterId = characterId,
-            unlockedLevel = 1,
+            characterId = c.id,
+            unlockedLevel = 5,
             completedLevels = 0,
             ausdauer = base.ausdauer,
             kraft = base.muscleAverage,
@@ -247,7 +264,7 @@ class CareerRepository(private val dao: CareerDao) {
             balance = base.balance,
             griffkraft = base.griffkraft,
             konzentration = base.konzentration,
-            gewicht = base.bodyWeightKg(),
+            gewicht = base.gewicht,
             muskelUnterarm = base.muskelUnterarm,
             muskelOberarm = base.muskelOberarm,
             muskelOberschenkel = base.muskelOberschenkel,
@@ -255,25 +272,29 @@ class CareerRepository(private val dao: CareerDao) {
             muskelRumpf = base.muskelRumpf,
             fatKg = base.fatKg,
             lastClimbedAtMs = System.currentTimeMillis(),
-            vorstiegUnlocked = false,
+            vorstiegUnlocked = true,
+            belayExamPassed = true,
+            leadClipExamPassed = true,
             isActive = active
         )
     }
 
     suspend fun selectCharacter(characterId: String): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
-        val refreshed = applyDetraining(existing, System.currentTimeMillis())
+        val c = CareerCatalog.characterById(characterId)
+        val existing = dao.getById(c.id) ?: defaultEntity(c.id, active = true)
+        val refreshed = applyDetraining(c.id, existing, System.currentTimeMillis())
         dao.upsert(refreshed.copy(isActive = true))
-        dao.setActive(characterId)
+        dao.setActive(c.id)
         return refreshed.copy(isActive = true)
     }
 
-    private fun applyDetraining(existing: CareerCharacterEntity, nowMs: Long): CareerCharacterEntity {
+    private fun applyDetraining(characterId: String, existing: CareerCharacterEntity, nowMs: Long): CareerCharacterEntity {
         if (existing.lastClimbedAtMs <= 0L) return existing.copy(lastClimbedAtMs = nowMs)
         val days = ((nowMs - existing.lastClimbedAtMs) / 86_400_000f).coerceAtLeast(0f)
         if (days <= 7f) return existing
-        val decayed = existing.toSkills().applyDetraining(days)
-        return entityWithSkills(existing, decayed, lastClimbedAtMs = nowMs)
+        val c = CareerCatalog.characterById(characterId)
+        val decayed = existing.toSkills().applyDetraining(days, c.baseBodyKg, c.heightScale)
+        return entityWithSkills(characterId, existing, decayed, lastClimbedAtMs = nowMs)
     }
 
     suspend fun checkDetraining(characterId: String, nowMs: Long = System.currentTimeMillis()): Float {
@@ -281,39 +302,17 @@ class CareerRepository(private val dao: CareerDao) {
         if (existing.lastClimbedAtMs <= 0L) return 0f
         val days = ((nowMs - existing.lastClimbedAtMs) / 86_400_000f).coerceAtLeast(0f)
         if (days > 7f) {
-            dao.upsert(applyDetraining(existing, nowMs))
+            dao.upsert(applyDetraining(characterId, existing, nowMs))
             return days
         }
         return 0f
     }
 
-    suspend fun completeCareerLevel(
-        characterId: String,
-        levelNumber: Int,
-        grantFlatBonus: Boolean = true
-    ): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
-        val nextUnlocked = maxOf(existing.unlockedLevel, (levelNumber + 1).coerceAtMost(5))
-        val nextCompleted = maxOf(existing.completedLevels, levelNumber)
-        val boosted = if (grantFlatBonus) existing.toSkills().addAll(2.8f) else existing.toSkills()
-        val updated = entityWithSkills(existing, boosted, lastClimbedAtMs = System.currentTimeMillis())
-            .copy(unlockedLevel = nextUnlocked, completedLevels = nextCompleted)
-        dao.upsert(updated)
-        return updated
-    }
-
     suspend fun applySkillGain(characterId: String, skill: SkillType, amount: Float): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
-        val skills = existing.toSkills().add(skill, amount)
-        val updated = entityWithSkills(existing, skills, lastClimbedAtMs = System.currentTimeMillis())
-        dao.upsert(updated)
-        return updated
-    }
-
-    suspend fun applyHolisticGain(characterId: String, amountEach: Float): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
-        val skills = existing.toSkills().addAll(amountEach)
-        val updated = entityWithSkills(existing, skills, lastClimbedAtMs = System.currentTimeMillis())
+        val c = CareerCatalog.characterById(characterId)
+        val existing = dao.getById(c.id) ?: defaultEntity(c.id, active = true)
+        val skills = existing.toSkills().add(skill, amount, c.baseBodyKg, c.heightScale)
+        val updated = entityWithSkills(c.id, existing, skills, lastClimbedAtMs = System.currentTimeMillis())
         dao.upsert(updated)
         return updated
     }
@@ -321,63 +320,29 @@ class CareerRepository(private val dao: CareerDao) {
     suspend fun applySkillGains(
         characterId: String,
         gains: Map<SkillType, Float>,
-        muscleGains: Map<com.example.model.MuscleGroup, Float> = emptyMap(),
+        muscleGains: Map<MuscleGroup, Float> = emptyMap(),
         fatDeltaKg: Float = 0f
     ): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
+        val c = CareerCatalog.characterById(characterId)
+        val existing = dao.getById(c.id) ?: defaultEntity(c.id, active = true)
         var skills = existing.toSkills()
         for ((skill, delta) in gains) {
             if (delta > 0f && skill != SkillType.KRAFT && skill != SkillType.GEWICHT) {
-                skills = skills.add(skill, delta)
+                skills = skills.add(skill, delta, c.baseBodyKg, c.heightScale)
             } else if (delta > 0f && skill == SkillType.KRAFT && muscleGains.isEmpty()) {
-                skills = skills.add(skill, delta)
+                skills = skills.add(skill, delta, c.baseBodyKg, c.heightScale)
             }
         }
         for ((group, delta) in muscleGains) {
             if (delta > 0f) {
-                skills = skills.addMuscle(group, delta)
+                skills = skills.addMuscle(group, delta, c.baseBodyKg, c.heightScale)
             }
         }
         if (fatDeltaKg != 0f) {
-            skills = skills.adjustFat(fatDeltaKg)
+            skills = skills.adjustFat(fatDeltaKg, c.baseBodyKg, c.heightScale)
         }
-        val updated = entityWithSkills(existing, skills, lastClimbedAtMs = System.currentTimeMillis())
+        val updated = entityWithSkills(c.id, existing, skills, lastClimbedAtMs = System.currentTimeMillis())
         dao.upsert(updated)
         return updated
     }
-
-    suspend fun markBelayExamPassed(characterId: String): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
-        val boosted = existing.toSkills()
-            .add(SkillType.MUT, 2.0f)
-            .add(SkillType.KONZENTRATION, 2.5f)
-        val bothPassed = true && existing.leadClipExamPassed
-        val updated = existing.copy(
-            belayExamPassed = true,
-            vorstiegUnlocked = bothPassed || existing.vorstiegUnlocked,
-            mut = boosted.mut,
-            konzentration = boosted.konzentration
-        )
-        dao.upsert(updated)
-        return updated
-    }
-
-    suspend fun markLeadClipExamPassed(characterId: String): CareerCharacterEntity {
-        val existing = dao.getById(characterId) ?: defaultEntity(characterId, active = true)
-        val boosted = existing.toSkills()
-            .add(SkillType.MUT, 2.5f)
-            .add(SkillType.KONZENTRATION, 2.0f)
-        val bothPassed = existing.belayExamPassed && true
-        val updated = existing.copy(
-            leadClipExamPassed = true,
-            vorstiegUnlocked = bothPassed,
-            mut = boosted.mut,
-            konzentration = boosted.konzentration
-        )
-        dao.upsert(updated)
-        return updated
-    }
-
-    suspend fun unlockVorstieg(characterId: String): CareerCharacterEntity =
-        markBelayExamPassed(characterId)
 }

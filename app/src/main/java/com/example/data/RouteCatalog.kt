@@ -33,7 +33,7 @@ object RouteCatalog {
     }
 
     fun getRoute(id: String): ClimbingRoute =
-        CareerRoutes.get(id) ?: allRoutes.firstOrNull { it.id == id } ?: allRoutes.first()
+        allRoutes.firstOrNull { it.id == id } ?: allRoutes.first()
 
     private data class RouteSpec(
         val id: String,

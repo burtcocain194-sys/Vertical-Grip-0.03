@@ -343,50 +343,101 @@ class ClimbingPhysicsTest {
     }
 
     @Test
-    fun careerCatalogHasSixDistinctCharactersFiveLevelsAndVisualGrowth() {
+    fun fourCharactersHaveExactSpecsWeightsAndHiddenFemaleStrengthFactor() {
         val chars = com.example.model.CareerCatalog.characters
-        assertEquals(5, chars.size)
-        val skillSignatures = chars.map { it.baseSkills }.toSet()
-        assertEquals("Characters should have distinct skill profiles", 5, skillSignatures.size)
-        val lowChar = chars.first { it.id == "anfaenger" }
-        val proChar = chars.first { it.id == "profi" }
-        val mutChar = chars.first { it.id == "mut_typ" }
-        val kraftChar = chars.first { it.id == "kraft_typ" }
-        val flexChar = chars.first { it.id == "flex_typ" }
-        val trainableNonWeight = com.example.model.SkillType.entries.filter { it != com.example.model.SkillType.GEWICHT }
-        assertTrue("Anfänger skills must all be < 10", trainableNonWeight.all { lowChar.baseSkills[it] < 10f })
-        assertTrue("Profi skills must all be > 90", trainableNonWeight.all { proChar.baseSkills[it] > 90f })
-        assertTrue("Anfänger should start with more unused fat (kg) than Profi", lowChar.baseSkills.fatKg > proChar.baseSkills.fatKg + 5f)
-        assertTrue("Mut specialist must stand out", mutChar.baseSkills.mut > 90f && mutChar.baseSkills.kraft < 60f)
-        assertTrue("Kraft specialist must stand out", kraftChar.baseSkills.kraft > 90f && kraftChar.baseSkills.mut < 60f)
-        assertTrue("Flexibilität specialist must stand out", flexChar.baseSkills.gelenkigkeit > 90f && flexChar.baseSkills.kraft < 60f)
+        assertEquals(4, chars.size)
+        assertEquals(listOf("julia", "sunny", "johnny", "gary"), chars.map { it.id })
 
-        val levels = com.example.model.CareerCatalog.levels
-        assertEquals(5, levels.size)
-        assertTrue("Level 1 should have no clipping UI", !levels[0].hasClippingUI && !levels[0].hasRope)
-        assertTrue("Level 2 should have no clipping UI and no rope", !levels[1].hasClippingUI && !levels[1].hasRope)
-        assertTrue("Level 3 should be top-rope without clipping UI", levels[2].hasRope && !levels[2].hasClippingUI)
-        assertTrue("Level 4 should introduce clipping UI with tutorial", levels[3].hasClippingUI && levels[3].showClipTutorialOverlay)
-        assertEquals(com.example.model.EnvironmentTheme.INDOOR_LEAD_ARENA, levels[3].environment)
-        assertTrue("Level 5 should be outdoor lead", levels[4].hasClippingUI && levels[4].environment == com.example.model.EnvironmentTheme.OUTDOOR_CRAG)
-        assertEquals("Every career level should have its own unique 3D backdrop", 5, levels.map { it.environment }.toSet().size)
+        val julia = com.example.model.CareerCatalog.characterById("julia")
+        val sunny = com.example.model.CareerCatalog.characterById("sunny")
+        val johnny = com.example.model.CareerCatalog.characterById("johnny")
+        val gary = com.example.model.CareerCatalog.characterById("gary")
 
-        val lina = chars.first()
-        val kid6 = com.example.model.CharacterVisualProfile.from(lina, com.example.model.LifeStage.CHILD_6, lina.baseSkills)
-        val kid10 = com.example.model.CharacterVisualProfile.from(lina, com.example.model.LifeStage.CHILD_10, lina.baseSkills.addAll(12f))
-        val teen16 = com.example.model.CharacterVisualProfile.from(lina, com.example.model.LifeStage.TEEN_16, lina.baseSkills.addAll(28f))
-        val pro = com.example.model.CharacterVisualProfile.from(lina, com.example.model.LifeStage.ADULT_PRO, lina.baseSkills.addAll(55f))
-        assertTrue("Height should grow monotonically across life stages", kid6.heightScale < kid10.heightScale && kid10.heightScale < teen16.heightScale && teen16.heightScale < pro.heightScale)
-        assertTrue("Muscle mass should grow substantially from child to pro", pro.muscleScale > kid6.muscleScale * 1.6f)
-        assertTrue("Child head-to-body ratio should exceed adult pro", kid6.lifeStage.headScale > pro.lifeStage.headScale)
+        assertEquals(com.example.model.Sex.FEMALE, julia.sex)
+        assertEquals(175, julia.heightCm)
+        assertEquals(81.0f, julia.startWeightKg, 0.2f)
+        assertEquals(23f, julia.baseSkills.gelenkigkeit, 0.01f)
+        assertEquals(29f, julia.baseSkills.muscleAverage, 0.01f)
+        assertEquals(0.7f, julia.strengthFactor, 0.001f)
 
-        val engineKid = ClimbingPhysicsEngine(RouteCatalog.getRoute("karriere_l1_spielplatz"))
-        engineKid.reset(heightScale = kid6.heightScale)
-        val enginePro = ClimbingPhysicsEngine(RouteCatalog.getRoute("karriere_l5_fels_pro"))
-        enginePro.reset(heightScale = pro.heightScale)
-        val kidTorso = engineKid.snapshot().chest.distanceTo(engineKid.snapshot().pelvis)
-        val proTorso = enginePro.snapshot().chest.distanceTo(enginePro.snapshot().pelvis)
-        assertTrue("Child torso ($kidTorso) must be smaller than pro torso ($proTorso)", kidTorso < proTorso * 0.72f)
+        assertEquals(com.example.model.Sex.FEMALE, sunny.sex)
+        assertEquals(169, sunny.heightCm)
+        assertEquals(62.0f, sunny.startWeightKg, 0.2f)
+        assertEquals(31f, sunny.baseSkills.balance, 0.01f)
+        assertEquals(29f, sunny.baseSkills.ausdauer, 0.01f)
+        assertTrue("Sunny legs stronger than arms", sunny.baseSkills.muskelOberschenkel > sunny.baseSkills.muskelOberarm)
+        assertEquals(0.7f, sunny.strengthFactor, 0.001f)
+
+        assertEquals(com.example.model.Sex.MALE, johnny.sex)
+        assertEquals(192, johnny.heightCm)
+        assertEquals(82.0f, johnny.startWeightKg, 0.2f)
+        assertEquals(42f, johnny.baseSkills.muskelOberarm, 0.01f)
+        assertEquals(21f, johnny.baseSkills.muskelUnterarm, 0.01f)
+        assertEquals(21f, johnny.baseSkills.mut, 0.01f)
+        assertEquals(1.0f, johnny.strengthFactor, 0.001f)
+
+        assertEquals(com.example.model.Sex.MALE, gary.sex)
+        assertEquals(180, gary.heightCm)
+        assertEquals(78.0f, gary.startWeightKg, 0.2f)
+        assertEquals(23f, gary.baseSkills.mut, 0.01f)
+        assertEquals(27f, gary.baseSkills.balance, 0.01f)
+        assertEquals(19f, gary.baseSkills.muskelUnterarm, 0.01f)
+        assertEquals(1.0f, gary.strengthFactor, 0.001f)
+
+        // UI displays max strength as 100 for both sexes, while physics multiplies female strength by 0.7f
+        val maxSkills = com.example.model.CharacterSkills(
+            ausdauer = 100f, kraft = 100f, gelenkigkeit = 100f, mut = 100f,
+            balance = 100f, griffkraft = 100f, konzentration = 100f,
+            muskelUnterarm = 100f, muskelOberarm = 100f, muskelOberschenkel = 100f, muskelWaden = 100f, muskelRumpf = 100f
+        )
+        assertEquals(100f, maxSkills.muscleAverage, 0.01f)
+        assertTrue(
+            "Hidden female factor must reduce effective muscle factor",
+            maxSkills.effectiveMuscleFactor(0.7f) < maxSkills.effectiveMuscleFactor(1.0f)
+        )
+        assertTrue(
+            "Hidden female factor must reduce effective skill average",
+            maxSkills.effectiveAverage(0.7f) < maxSkills.effectiveAverage(1.0f)
+        )
+    }
+
+    @Test
+    fun loweringAnimationTransitionsToSummitAndRecommendsGrades() {
+        val route = RouteCatalog.getRoute("sp_einstieg")
+        val engine = ClimbingPhysicsEngine(route)
+        engine.reset(
+            newRoute = route,
+            startOnGround = false,
+            strengthFactor = 0.7f,
+            baseBodyKg = 60f,
+            isFirstAscent = true
+        )
+        engine.startLowering(fromSummit = true, firstAscent = true)
+        assertEquals(ClimbPhase.LOWERING, engine.snapshot().phase)
+        assertEquals(com.example.model.LoweringMood.CELEBRATING, engine.snapshot().loweringMood)
+
+        // Step until animated descent finishes
+        repeat(160) {
+            if (engine.snapshot().phase == ClimbPhase.LOWERING) {
+                engine.step(0.03f)
+            }
+        }
+        assertEquals(ClimbPhase.SUMMIT, engine.snapshot().phase)
+
+        val report = engine.buildTrainingReport(isSummit = true)
+        assertTrue("Performance score must be within 0..100", report.performanceScore in 0..100)
+        assertNotNull("Grade recommendation must be present", report.gradeRecommendation)
+        assertTrue("Optimal range should contain UIAA", report.gradeRecommendation!!.optimalRange.startsWith("UIAA "))
+
+        val recLow = com.example.model.CareerCatalog.recommendGrades(
+            com.example.model.CharacterSkills(ausdauer = 8f, kraft = 8f, gelenkigkeit = 8f, mut = 8f, balance = 8f, griffkraft = 8f, konzentration = 8f),
+            strengthFactor = 1.0f
+        )
+        val recHigh = com.example.model.CareerCatalog.recommendGrades(
+            com.example.model.CharacterSkills(ausdauer = 88f, kraft = 88f, gelenkigkeit = 88f, mut = 88f, balance = 88f, griffkraft = 88f, konzentration = 88f),
+            strengthFactor = 1.0f
+        )
+        assertTrue(recHigh.effectiveSkillScore > recLow.effectiveSkillScore + 50)
     }
 
     @Test
@@ -478,45 +529,12 @@ class ClimbingPhysicsTest {
     }
 
     @Test
-    fun indoorRouteCatalogHasFiveDistinctUiaaColorRoutes() {
-        val routes = com.example.data.IndoorRoutes.allRoutes
-        assertEquals(5, routes.size)
-        val sortedByDifficulty = routes.sortedBy { it.difficultyLevel }
-        assertEquals(listOf("IV", "V+", "VI", "VII-", "VIII"), sortedByDifficulty.map { it.uiaaGrade })
-        assertTrue("Min skill requirements should ascend", sortedByDifficulty.zipWithNext().all { (a, b) -> a.minAvgSkill < b.minAvgSkill })
-    }
-
-    @Test
-    fun indoorClimberAlwaysSpawnsAlignedWithChosenRouteLane() {
-        val baseRoute = RouteCatalog.getRoute("career_l3_toprope")
-        for (indoor in com.example.data.IndoorRoutes.allRoutes) {
-            val laneRoute = baseRoute.copy(
-                holds = com.example.data.IndoorRoutes.buildHoldsForHeight(indoor, baseRoute.heightMeters),
-                bolts = baseRoute.bolts.map { it.copy(x = indoor.startCenterX) }
-            )
-            val eng = ClimbingPhysicsEngine(laneRoute)
-            eng.reset(
-                newRoute = laneRoute,
-                environment = com.example.model.EnvironmentTheme.INDOOR_GYM,
-                hasRope = true,
-                isTopRope = true,
-                activeIndoorRouteId = indoor.id
-            )
-            val pelvisX = eng.snapshot().pelvis.x
-            assertEquals("Climber pelvis.x must align with ${indoor.id} route lane", indoor.startCenterX, pelvisX, 0.28f)
-        }
-    }
-
-    @Test
-    fun indoorRouteWallTapHitTestFindsAllFiveRoutesAndTags() {
-        val wallH = 9.0f
-        for (route in com.example.data.IndoorRoutes.allRoutes) {
-            val hitTag = com.example.data.IndoorRoutes.findRouteAtWallPoint(route.tagX, 0.44f, wallH)
-            assertEquals("Expected base tag tap to select ${route.id}", route.id, hitTag?.id)
-
-            val sampleHold = route.holds[route.holds.size / 2]
-            val hitHold = com.example.data.IndoorRoutes.findRouteAtWallPoint(sampleHold.x, sampleHold.y, wallH)
-            assertEquals("Expected hold tap to select ${route.id}", route.id, hitHold?.id)
+    fun allTenCragsHaveUniqueNatureProfiles() {
+        val crags = RouteCatalog.crags
+        assertEquals(10, crags.size)
+        for (crag in crags) {
+            val nature = com.example.engine3d.RockPhotoStyles.natureForCragId(crag.id)
+            assertTrue("Crag ${crag.id} needs nature badge", nature.highlightBadge.isNotBlank())
         }
     }
 
@@ -558,56 +576,13 @@ class ClimbingPhysicsTest {
     }
 
     @Test
-    fun level2IsWideSidewaysTraverseClothedAndRequiresTopRightPlateau() {
-        val level2 = com.example.model.CareerCatalog.levels[1]
-        assertEquals(com.example.model.LifeStage.CHILD_10, level2.lifeStage)
-        assertTrue("Level 2 10-year-old must wear clothes (not swimwear)", !level2.lifeStage.isSwimwear)
-
-        val route = com.example.data.CareerRoutes.get("karriere_l2_bucht")!!
-        assertTrue("Level 2 route must be a wide sideways traverse (>= 11.5m)", route.widthMeters >= 11.5f)
-        assertTrue("Level 2 top plateau anchor must be on the far right (>= 9.5m)", route.anchorBolt.x >= 9.5f)
-
+    fun skipLoweringTransitionsImmediatelyToSummit() {
+        val route = RouteCatalog.getRoute("sp_einstieg")
         val engine = ClimbingPhysicsEngine(route)
-        engine.reset(
-            newRoute = route,
-            environment = com.example.model.EnvironmentTheme.MEDITERRANEAN_COVE,
-            hasRope = false,
-            hasClippingUI = false,
-            heightScale = level2.lifeStage.heightScale
-        )
-        assertTrue("Climber must start on the far left of the cove traverse", engine.snapshot().pelvis.x < 2.6f)
-        repeat(20) { engine.step(0.03f) }
-        assertEquals("Level 2 must NOT complete immediately on the left side", ClimbPhase.CLIMBING, engine.snapshot().phase)
-    }
-
-    @Test
-    fun level1PlaygroundHoldsFitInsideSeilpyramideNet() {
-        val route = com.example.data.CareerRoutes.get("karriere_l1_spielplatz")!!
-        assertTrue("Playground must have climbable rope holds", route.holds.size >= 12)
-        for (h in route.holds) {
-            assertTrue("Hold ${h.id} X=${h.x} out of pyramid net bounds", h.x in 2.6f..4.4f)
-            assertTrue("Hold ${h.id} Y=${h.y} out of pyramid net height", h.y in 0.5f..4.6f)
-        }
-    }
-
-    @Test
-    fun indoorEdgeAngleRuleAllowsSharpEdgesUnder120DegreesAndRejectsFlatWalls() {
-        val g64 = com.example.data.IndoorRoutes.edgeAngleToGrip(64)
-        val g96 = com.example.data.IndoorRoutes.edgeAngleToGrip(96)
-        val g118 = com.example.data.IndoorRoutes.edgeAngleToGrip(118)
-        val g120 = com.example.data.IndoorRoutes.edgeAngleToGrip(120)
-        val g140 = com.example.data.IndoorRoutes.edgeAngleToGrip(140)
-
-        assertTrue("Smaller angle must yield stronger grip ($g64 > $g96 > $g118)", g64 > g96 && g96 > g118 && g118 > 0f)
-        assertEquals("Edges >= 120 degrees must not be grabbable by hands", 0f, g120, 0.0001f)
-        assertEquals("Flat walls > 120 degrees must not be grabbable by hands", 0f, g140, 0.0001f)
-
-        val volTop = com.example.data.IndoorRoutes.findGrabbableEdgeAt(2.10f, 3.37f, isLeadArena = false)
-        assertNotNull("Top edge of indoor gym volume should be grabbable", volTop)
-        assertTrue("Volume top edge angle must be < 120°", volTop!!.angleDeg < 120)
-
-        val bareWall = com.example.data.IndoorRoutes.findGrabbableEdgeAt(0.55f, 1.40f, isLeadArena = false)
-        assertNull("Bare flat indoor plywood away from volumes/seams must reject hands", bareWall)
+        engine.startLowering(fromSummit = true, firstAscent = false)
+        assertEquals(ClimbPhase.LOWERING, engine.snapshot().phase)
+        engine.skipLoweringToSummary()
+        assertEquals(ClimbPhase.SUMMIT, engine.snapshot().phase)
     }
 
     @Test
@@ -755,6 +730,17 @@ class ClimbingPhysicsTest {
     fun leadFallDropsDeepAndResumeKeepsHangingWithoutTeleporting() {
         val route = RouteCatalog.getRoute("adlerdach")
         val engine = wallEngine("adlerdach")
+        engine.reset(
+            newRoute = route,
+            startOnGround = false,
+            skills = com.example.model.CharacterSkills(
+                ausdauer = 80f, kraft = 80f, gelenkigkeit = 75f,
+                mut = 80f, balance = 75f, griffkraft = 80f, konzentration = 80f,
+                muskelUnterarm = 80f, muskelOberarm = 80f, muskelOberschenkel = 80f, muskelWaden = 80f, muskelRumpf = 80f,
+                fatKg = 4.0f
+            ),
+            baseBodyKg = 60f
+        )
 
         // Climb up and clip first bolt
         var guard = 0

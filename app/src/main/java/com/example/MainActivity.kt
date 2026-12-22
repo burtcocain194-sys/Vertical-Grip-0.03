@@ -2,7 +2,6 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -14,18 +13,14 @@ import com.example.data.RouteProgressRepository
 import com.example.engine3d.GripMapStorage
 import com.example.model.CareerCatalog
 import com.example.model.CharacterVisualProfile
-import com.example.model.LifeStage
 import com.example.model.SkillType
 import com.example.ui.AppScreen
 import com.example.ui.ClimbingViewModel
 import com.example.ui.career.CareerHubScreen
-import com.example.ui.career.IndoorHallPickerScreen
-import com.example.ui.career.LicensesScreen
 import com.example.ui.components.GuideDialog
 import com.example.ui.game.ClimbingGameScreen
-import com.example.ui.menu.RouteMenuScreen
+import com.example.ui.menu.CragRoutePickerScreen
 import com.example.ui.theme.FelsgriffTheme
-import com.example.ui.training.LeadBelayGameScreen
 import com.example.ui.training.ReactionGameScreen
 import com.example.ui.training.SlacklineGameScreen
 import com.example.ui.training.TrainingLobbyScreen
@@ -59,72 +54,55 @@ class MainActivity : ComponentActivity() {
                 val showGuide by viewModel.showGuide.collectAsStateWithLifecycle()
                 val showFirstTip by viewModel.showFirstTip.collectAsStateWithLifecycle()
                 val isNewBest by viewModel.isNewBest.collectAsStateWithLifecycle()
+                val isFirstAscent by viewModel.isFirstAscentRun.collectAsStateWithLifecycle()
                 val showGripHeatmap by viewModel.showGripHeatmap.collectAsStateWithLifecycle()
                 val orbitYawDeg by viewModel.orbitYawDeg.collectAsStateWithLifecycle()
                 val orbitPitchDeg by viewModel.orbitPitchDeg.collectAsStateWithLifecycle()
-                val activeCareerLevel by viewModel.activeCareerLevel.collectAsStateWithLifecycle()
+                val cragSelectedRouteId by viewModel.cragSelectedRouteId.collectAsStateWithLifecycle()
+                val cragPanX by viewModel.cragPanX.collectAsStateWithLifecycle()
+                val cragZoom by viewModel.cragZoom.collectAsStateWithLifecycle()
                 val activeVisualProfile by viewModel.activeVisualProfile.collectAsStateWithLifecycle()
                 val trainingBanner by viewModel.lastTrainingBanner.collectAsStateWithLifecycle()
                 val lastTrainingReport by viewModel.lastTrainingReport.collectAsStateWithLifecycle()
 
                 val activeCharacter = CareerCatalog.characterById(selectedCharId)
-                val activeEntity = careerEntities[selectedCharId]
-                val activeSkills = activeEntity?.toSkills() ?: activeCharacter.baseSkills
-                val activeUnlockedLevel = activeEntity?.unlockedLevel ?: 1
-                val activeStage = when {
-                    activeUnlockedLevel <= 1 -> LifeStage.CHILD_6
-                    activeUnlockedLevel == 2 -> LifeStage.CHILD_10
-                    activeUnlockedLevel <= 4 -> LifeStage.TEEN_16
-                    else -> LifeStage.ADULT_PRO
-                }
-                val currentVisual = CharacterVisualProfile.from(activeCharacter, activeStage, activeSkills)
-                val belayExamPassed = activeEntity?.belayExamPassed ?: false
-                val leadClipExamPassed = activeEntity?.leadClipExamPassed ?: false
-                val vorstiegUnlocked = (activeEntity?.vorstiegUnlocked ?: false) || (belayExamPassed && leadClipExamPassed)
+                val activeSkills = careerEntities[selectedCharId]?.toSkills() ?: activeCharacter.baseSkills
+                val currentVisual = CharacterVisualProfile.from(activeCharacter, activeSkills)
+                val activeEffSkill = activeSkills.effectiveAverage(activeCharacter.strengthFactor).toInt()
 
-                when (screen) {
-                    AppScreen.CareerHub -> {
+                when (val cur = screen) {
+                    AppScreen.Home -> {
                         CareerHubScreen(
                             selectedCharacterId = selectedCharId,
                             careerEntities = careerEntities,
+                            routeRecords = records,
                             trainingBanner = trainingBanner,
                             onSelectCharacter = viewModel::selectCharacter,
-                            onStartCareerLevel = { lvl, routeId -> viewModel.startCareerLevel(lvl, routeId) },
-                            onOpenIndoorHallPicker = { lvl -> viewModel.openIndoorHallPicker(lvl, isBoulder = false) },
-                            onOpenLicenses = viewModel::openLicenses,
+                            onOpenCrag = { cragId -> viewModel.openCragPicker(cragId) },
                             onOpenTrainingLobby = viewModel::openTrainingLobby,
-                            onOpenFreeRoutes = viewModel::openRouteMenu,
                             onDismissBanner = viewModel::dismissTrainingBanner,
                             onOpenGuide = viewModel::openGuide
                         )
                     }
 
-                    AppScreen.Licenses -> {
-                        LicensesScreen(
-                            characterName = activeCharacter.name,
-                            belayExamPassed = belayExamPassed,
-                            leadClipExamPassed = leadClipExamPassed,
-                            vorstiegUnlocked = vorstiegUnlocked,
-                            banner = trainingBanner,
-                            onStartBelayExam = { viewModel.openTrainingMinigame(AppScreen.TrainingLeadBelay) },
-                            onStartLeadClipExam = viewModel::launchLeadClipExam,
-                            onDismissBanner = viewModel::dismissTrainingBanner,
-                            onBack = viewModel::openCareerHub
-                        )
-                    }
-
-                    AppScreen.RouteMenu -> {
-                        BackHandler(onBack = viewModel::openCareerHub)
-                        RouteMenuScreen(
-                            routes = viewModel.routes,
-                            records = records,
-                            vorstiegUnlocked = vorstiegUnlocked,
-                            activeSkillAvg = activeSkills.average,
-                            trainingBanner = trainingBanner,
-                            onDismissBanner = viewModel::dismissTrainingBanner,
+                    is AppScreen.CragPicker -> {
+                        val crag = viewModel.crags.firstOrNull { it.id == cur.cragId } ?: viewModel.crags.first()
+                        CragRoutePickerScreen(
+                            crag = crag,
+                            surfaceField = surfaceField,
+                            snapshot = snapshot,
+                            characterVisual = activeVisualProfile ?: currentVisual,
+                            selectedRouteId = cragSelectedRouteId,
+                            routeRecords = records,
+                            cragPanX = cragPanX,
+                            cragZoom = cragZoom,
+                            orbitPitchDeg = orbitPitchDeg,
+                            activeEffSkill = activeEffSkill,
+                            onPanCrag = viewModel::panCragBy,
+                            onZoomCrag = viewModel::zoomCragBy,
+                            onSelectRoute = viewModel::selectRouteOnCrag,
                             onStartRoute = viewModel::startRoute,
-                            onOpenLicenses = viewModel::openLicenses,
-                            onOpenGuide = viewModel::openGuide
+                            onBack = viewModel::openHome
                         )
                     }
 
@@ -132,50 +110,11 @@ class MainActivity : ComponentActivity() {
                         TrainingLobbyScreen(
                             characterName = activeCharacter.name,
                             skills = activeSkills,
-                            vorstiegUnlocked = vorstiegUnlocked,
                             banner = trainingBanner,
-                            onStartBoulder = { indoor ->
-                                if (indoor) viewModel.openIndoorHallPicker(levelNumber = null, isBoulder = true)
-                                else viewModel.startBoulderTraining(false)
-                            },
-                            onStartLeadBelay = { viewModel.openTrainingMinigame(AppScreen.TrainingLeadBelay) },
                             onStartSlackline = { viewModel.openTrainingMinigame(AppScreen.TrainingSlackline) },
                             onStartReaction = { viewModel.openTrainingMinigame(AppScreen.TrainingReaction) },
                             onStartTreadmill = { viewModel.openTrainingMinigame(AppScreen.TrainingTreadmill) },
-                            onBack = viewModel::openCareerHub
-                        )
-                    }
-
-                    AppScreen.TrainingLeadBelay -> {
-                        LeadBelayGameScreen(
-                            belayerVisual = currentVisual,
-                            onUnlockSuccess = { viewModel.markBelayExamPassedForActive() },
-                            onBack = viewModel::openLicenses
-                        )
-                    }
-
-                    is AppScreen.IndoorHallPicker -> {
-                        val picker = screen as AppScreen.IndoorHallPicker
-                        IndoorHallPickerScreen(
-                            title = when {
-                                picker.isBoulder -> "Kletterhalle · Bouldern wählen"
-                                picker.levelNumber == 4 -> "Kletterhalle · Vorstieg-Route"
-                                else -> "Kletterhalle · Top-Rope-Route"
-                            },
-                            isBoulder = picker.isBoulder,
-                            isLeadLevel = picker.levelNumber == 4,
-                            avgSkill = activeSkills.average,
-                            onStartRoute = { routeId ->
-                                if (picker.isBoulder) {
-                                    viewModel.startBoulderTraining(true, routeId)
-                                } else {
-                                    viewModel.startCareerLevel(picker.levelNumber ?: 3, routeId)
-                                }
-                            },
-                            onBack = {
-                                if (picker.isBoulder) viewModel.openTrainingLobby()
-                                else viewModel.openCareerHub()
-                            }
+                            onBack = viewModel::openHome
                         )
                     }
 
@@ -221,12 +160,12 @@ class MainActivity : ComponentActivity() {
                             snapshot = snapshot,
                             events = viewModel.events,
                             isNewBest = isNewBest,
+                            isFirstAscent = isFirstAscent,
                             showFirstTip = showFirstTip,
                             showGripHeatmap = showGripHeatmap,
                             orbitYawDeg = orbitYawDeg,
                             orbitPitchDeg = orbitPitchDeg,
-                            careerLevel = activeCareerLevel,
-                            characterVisual = activeVisualProfile,
+                            characterVisual = activeVisualProfile ?: currentVisual,
                             trainingReport = lastTrainingReport,
                             onPhysicsStep = viewModel::stepPhysicsFromGL,
                             onJoystickDragStart = viewModel::onJoystickDragStart,
@@ -239,9 +178,11 @@ class MainActivity : ComponentActivity() {
                             onOrbitDrag = viewModel::orbitCameraBy,
                             onResetOrbit = viewModel::resetOrbitCamera,
                             onDismissFirstTip = viewModel::dismissFirstTip,
+                            onSkipLowering = viewModel::skipLowering,
                             onResumeFromBolt = viewModel::resumeFromLastBolt,
                             onRestart = viewModel::restartCurrentRoute,
                             onNextRoute = viewModel::startNextRoute,
+                            onReturnToCrag = viewModel::returnToCragFromSummary,
                             onBack = viewModel::backFromClimbing,
                             onOpenGuide = viewModel::openGuide
                         )

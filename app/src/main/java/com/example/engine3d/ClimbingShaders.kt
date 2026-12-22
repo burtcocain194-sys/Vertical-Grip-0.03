@@ -37,9 +37,9 @@ object ClimbingShaders {
         in vec3 vWorldNormal;
         in vec2 vUv;
 
-        uniform sampler2D uRockTex;       // Primary route photo rock texture (Bilder 2-6)
-        uniform sampler2D uRockMixTex;    // Secondary photo rock texture (coastal splash base)
-        uniform sampler2D uGripTex;       // R=grip, G=chalk, B=edge curvature
+        uniform sampler2D uRockTex;       // Primary seamless rock texture
+        uniform sampler2D uRockMixTex;    // Secondary rock texture (wet base / mineral blend)
+        uniform sampler2D uGripTex;       // R=grip, G=chalk, B=edge curvature, A=cast shadow
         uniform vec3 uCamPos;
         uniform vec3 uSunDir;
         uniform vec3 uClimberTorso;
@@ -58,6 +58,7 @@ object ClimbingShaders {
         uniform float uWetness;
         uniform float uBumpStrength;
         uniform vec3 uRockTint;
+        uniform vec3 uFogColor;
 
         out vec4 fragColor;
 
@@ -65,37 +66,85 @@ object ClimbingShaders {
             return dot(c, vec3(0.299, 0.587, 0.114));
         }
 
+        // Fast smooth hash/noise for macro mineral variation & anti-tiling masks
+        float hash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+        }
+
+        float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        // Dual-scale rotated anti-tiling sample eliminates repeating patterns on wide 29 m cliffs!
+        vec3 sampleAntiTiled(sampler2D tex, vec2 uv) {
+            // Layer A: primary scale
+            vec3 cA = texture(tex, uv).rgb;
+            // Layer B: rotated 37 deg, offset & slightly different irrational scale (breaks grid completely)
+            mat2 rot = mat2(0.7986, -0.6018, 0.6018, 0.7986);
+            vec2 uvB = (rot * uv) * 0.73 + vec2(0.41, 0.67);
+            vec3 cB = texture(tex, uvB).rgb;
+            // Layer C: low-frequency blend mask so patches flow organically across meters
+            float m = smoothstep(0.28, 0.72, vnoise(uv * 0.85 + vec2(1.7, -2.3)));
+            vec3 mixed = mix(cA, cB, m);
+            // High-frequency crisp micro-detail layer keeps close-ups razor sharp
+            vec2 uvD = uv * 2.63 + vec2(0.19, 0.53);
+            float dLum = luma(texture(tex, uvD).rgb);
+            float detailBoost = clamp(0.86 + (dLum - 0.5) * 0.42, 0.68, 1.18);
+            return mixed * detailBoost;
+        }
+
         void main() {
             vec3 geomN = normalize(vWorldNormal);
             vec2 uvXY = vWorldPos.xy * uTexTileScale;
-            // Fast 1-fetch primary photo sample; only add 1 top-ledge blend fetch on flatter ledges/roofs
-            vec3 primaryPhoto = texture(uRockTex, uvXY).rgb;
-            if (abs(geomN.y) > 0.45) {
-                vec3 topSample = texture(uRockTex, vWorldPos.xz * uTexTileScale).rgb;
-                primaryPhoto = mix(primaryPhoto, topSample, clamp((abs(geomN.y) - 0.45) * 1.8, 0.0, 0.85));
+            vec3 primaryPhoto = sampleAntiTiled(uRockTex, uvXY);
+            if (abs(geomN.y) > 0.42) {
+                vec3 topSample = sampleAntiTiled(uRockTex, vWorldPos.xz * uTexTileScale * 0.94);
+                primaryPhoto = mix(primaryPhoto, topSample, clamp((abs(geomN.y) - 0.42) * 1.75, 0.0, 0.88));
             }
 
-            // Coastal splash-zone blend (only executes texture read on coastal routes!)
+            // Coastal splash-zone / wet mineral band blend
             float wetZone = 0.0;
             vec3 baseRock = primaryPhoto;
             if (uWetBaseHeight > 0.01) {
-                float waveNoise = sin(vWorldPos.x * 1.4) * 0.14;
-                wetZone = 1.0 - smoothstep(uWetBaseHeight * 0.45 + waveNoise, uWetBaseHeight + waveNoise, vWorldPos.y);
+                float waveNoise = (vnoise(vWorldPos.xz * 0.9) - 0.5) * 0.55;
+                wetZone = 1.0 - smoothstep(uWetBaseHeight * 0.42 + waveNoise, uWetBaseHeight + waveNoise, vWorldPos.y);
                 if (wetZone > 0.01) {
-                    vec3 wetPhoto = texture(uRockMixTex, uvXY * 1.15).rgb;
-                    baseRock = mix(primaryPhoto, wetPhoto, wetZone * 0.78);
+                    vec3 wetPhoto = sampleAntiTiled(uRockMixTex, uvXY * 1.08 + vec2(0.3, 0.1));
+                    baseRock = mix(primaryPhoto, wetPhoto, wetZone * 0.76);
                 }
             }
-            baseRock *= uRockTint;
+
+            // Macro geological strata, lichen & iron-oxide variation (breaks uniformity across 29 m!)
+            float nMacro1 = vnoise(vWorldPos.xy * 0.16 + vec2(3.1, 1.4));
+            float nMacro2 = vnoise(vec2(vWorldPos.x * 0.09, vWorldPos.y * 0.42) + vec2(-2.2, 5.7));
+            float strata = smoothstep(0.25, 0.78, nMacro2);
+            vec3 warmOxide = vec3(1.07, 0.98, 0.89);
+            vec3 coolMineral = vec3(0.92, 0.95, 1.02);
+            vec3 lichenTint = vec3(0.88, 0.93, 0.78);
+            vec3 macroTint = mix(coolMineral, warmOxide, strata);
+            float lichenMask = smoothstep(0.68, 0.88, nMacro1) * smoothstep(0.05, 0.55, geomN.y + 0.32);
+            macroTint = mix(macroTint, lichenTint, lichenMask * 0.35);
+            // Large-scale brightness undulation so cliffs feel natural, never wallpapered
+            float macroShade = 0.86 + nMacro1 * 0.24;
+            baseRock = baseRock * uRockTint * macroTint * macroShade;
 
             float rockLum = luma(baseRock);
             float localWet = clamp(max(uWetness, wetZone * 0.90), 0.0, 1.0);
             if (localWet > 0.02) {
-                baseRock = mix(vec3(rockLum), baseRock, 1.16) * mix(1.0, 0.64, localWet);
+                baseRock = mix(vec3(rockLum), baseRock, 1.18) * mix(1.0, 0.62, localWet);
             }
 
-            // Zero-extra-fetch crisp photographic micro-relief bump using screen-space luminance derivatives!
-            float bScale = uBumpStrength * 0.14;
+            // Crisp screen-space micro-relief bump from luminance derivatives
+            float bScale = uBumpStrength * 0.16;
             vec3 dPosX = dFdx(vWorldPos);
             vec3 dPosY = dFdy(vWorldPos);
             float dLumX = dFdx(rockLum);
@@ -103,7 +152,7 @@ object ClimbingShaders {
             vec3 bumpGrad = (dPosX * dLumX + dPosY * dLumY);
             float gLen = length(bumpGrad);
             vec3 N = gLen > 1e-5
-                ? normalize(geomN - (bumpGrad / max(gLen, 0.015)) * clamp(gLen * bScale * 18.0, 0.0, 0.48))
+                ? normalize(geomN - (bumpGrad / max(gLen, 0.015)) * clamp(gLen * bScale * 19.0, 0.0, 0.52))
                 : geomN;
 
             // Live grip / chalk / edge curvature / baked directional cast shadow map
@@ -117,13 +166,11 @@ object ClimbingShaders {
             vec3 V = normalize(uCamPos - vWorldPos);
             vec3 H = normalize(L + V);
 
-            // Crevice, undercut & overhang AO (sharply defines protruding ledges vs recessed rock!)
-            float pocketAO = smoothstep(0.06, 0.58, rockLum) * 0.34 + 0.66;
+            float pocketAO = smoothstep(0.06, 0.58, rockLum) * 0.38 + 0.62;
             float overhangAO = smoothstep(-0.78, 0.42, geomN.y) * 0.44 + 0.56;
-            float crackAO = clamp(0.88 + curv * 0.24, 0.66, 1.14);
+            float crackAO = clamp(0.88 + curv * 0.25, 0.64, 1.16);
             float ao = pocketAO * overhangAO * crackAO;
 
-            // Subtle realistic magnesia chalk on grabbed ledges
             float chalkAmt = clamp(chalk * 0.58, 0.0, 0.50) * (1.0 - localWet * 0.65);
             vec3 albedo = mix(baseRock, vec3(0.94, 0.93, 0.90), chalkAmt);
 
@@ -137,25 +184,23 @@ object ClimbingShaders {
                 albedo = mix(albedo, heat, uHeatmapAlpha * 0.58);
             }
 
-            // Climber contact shadow on rock face
             float dTorso = length((vWorldPos.xy - (uClimberTorso.xy + vec2(0.18, -0.16))) * vec2(1.0, 0.72));
             float dLH = length(vWorldPos.xy - (uClimberLH.xy + vec2(0.08, -0.07)));
             float dRH = length(vWorldPos.xy - (uClimberRH.xy + vec2(0.08, -0.07)));
             float shadow = smoothstep(0.18, 0.76, dTorso) * smoothstep(0.06, 0.28, dLH) * smoothstep(0.06, 0.28, dRH);
-            float climberShadow = mix(0.56, 1.0, shadow);
+            float climberShadow = mix(0.54, 1.0, shadow);
 
             float totalSunShadow = climberShadow * castShadow;
             float NdotL = max(dot(N, L), 0.0);
-            float wrapDiff = clamp((dot(N, L) + 0.10) / 1.10, 0.0, 1.0);
-            vec3 sunColor = vec3(1.30, 1.18, 0.98);
-            vec3 hemiAmb = mix(vec3(0.20, 0.24, 0.32), vec3(0.42, 0.54, 0.72), geomN.y * 0.5 + 0.5);
+            float wrapDiff = clamp((dot(N, L) + 0.12) / 1.12, 0.0, 1.0);
+            vec3 sunColor = vec3(1.28, 1.18, 0.98);
+            vec3 hemiAmb = mix(vec3(0.20, 0.25, 0.33), vec3(0.42, 0.55, 0.72), geomN.y * 0.5 + 0.5);
 
-            // Warm top-rim catchlight along convex grabbable edges & ledges so they read immediately in 3D
             float ledgeMask = smoothstep(0.06, 0.42, geomN.y) * smoothstep(0.04, 0.36, curv + 0.18);
-            vec3 edgeCatch = vec3(1.12, 0.98, 0.80) * ledgeMask * 0.22 * totalSunShadow;
+            vec3 edgeCatch = vec3(1.12, 0.99, 0.80) * ledgeMask * 0.24 * totalSunShadow;
 
-            float specPow = mix(18.0, 64.0, localWet);
-            float specStr = mix(0.05, 0.36, localWet);
+            float specPow = mix(18.0, 68.0, localWet);
+            float specStr = mix(0.04, 0.38, localWet);
             float spec = pow(max(dot(N, H), 1e-4), specPow) * specStr * NdotL * totalSunShadow;
 
             vec3 lit = albedo * (hemiAmb * ao + sunColor * mix(NdotL, wrapDiff, 0.22) * 0.96 * totalSunShadow * ao + edgeCatch) + sunColor * spec;
@@ -178,14 +223,15 @@ object ClimbingShaders {
             }
 
             float dist = length(uCamPos - vWorldPos);
-            float fog = smoothstep(18.0, 46.0, dist);
-            vec3 finalColor = mix(lit, vec3(0.62, 0.79, 0.94), fog * 0.48);
+            float fog = smoothstep(22.0, 58.0, dist);
+            vec3 fogCol = (dot(uFogColor, vec3(1.0)) > 0.05) ? uFogColor : vec3(0.62, 0.79, 0.94);
+            vec3 finalColor = mix(lit, fogCol, fog * 0.46);
             finalColor = (finalColor * (2.51 * finalColor + 0.03)) / (finalColor * (2.43 * finalColor + 0.59) + 0.14);
             fragColor = vec4(clamp(finalColor, 0.0, 1.0), 1.0);
         }
     """
 
-    // --- 2. Fast Smooth Lit Mesh Shader (Characters, Holds, Hardware, Scenery) ---
+    // --- 2. Lifelike Lit Mesh Shader (Subsurface Skin, Textile Mechanics, Foliage & Water) ---
     const val SOLID_VERTEX = """#version 300 es
         layout(location = 0) in vec3 aPos;
         layout(location = 1) in vec3 aNormal;
@@ -196,11 +242,13 @@ object ClimbingShaders {
 
         out vec3 vWorldPos;
         out vec3 vWorldNormal;
+        out vec3 vLocalPos;
         out vec2 vUv;
 
         void main() {
             vec4 w = uModel * vec4(aPos, 1.0);
             vWorldPos = w.xyz;
+            vLocalPos = aPos;
             vWorldNormal = normalize(mat3(uModel) * aNormal);
             vUv = aUv;
             gl_Position = uMVP * vec4(aPos, 1.0);
@@ -212,6 +260,7 @@ object ClimbingShaders {
 
         in vec3 vWorldPos;
         in vec3 vWorldNormal;
+        in vec3 vLocalPos;
         in vec2 vUv;
 
         uniform vec3 uColor;
@@ -223,56 +272,128 @@ object ClimbingShaders {
         uniform float uUseTex;      // 0 = untextured, 1 = triplanar world-space, 2 = mesh UV
         uniform float uTexScale;
         uniform float uTexStrength;
+        uniform float uMaterialMode; // 0 = standard, 1 = skin (SSS), 2 = fabric (folds/sheen), 3 = hair (anisotropic sheen), 4 = water
+        uniform float uFoldAmount;   // 0..1 joint-bend wrinkle intensity for textile mechanics
+        uniform vec3 uFogColor;
 
         out vec4 fragColor;
 
         void main() {
-            vec3 N = normalize(vWorldNormal);
+            vec3 geomN = normalize(vWorldNormal);
+            vec3 N = geomN;
             vec3 V = normalize(uCamPos - vWorldPos);
             vec3 L = normalize(uSunDir);
             vec3 H = normalize(L + V);
 
             vec3 albedo = uColor;
+            float texLum = 0.5;
             if (uUseTex > 0.5) {
                 vec3 texCol;
                 if (uUseTex > 1.5) {
                     texCol = texture(uTex, vUv * uTexScale).rgb;
-                    albedo = mix(uColor, texCol, uTexStrength);
+                    texLum = dot(texCol, vec3(0.299, 0.587, 0.114));
+                    if (uMaterialMode > 0.5 && uMaterialMode < 2.5) {
+                        // Tint neutral skin/fabric texture cleanly by character color!
+                        albedo = mix(uColor, uColor * (0.68 + texCol * 0.62), uTexStrength);
+                    } else {
+                        albedo = mix(uColor, texCol, uTexStrength);
+                    }
                 } else {
-                    vec3 an = abs(N);
+                    vec3 an = abs(geomN);
                     vec2 uvProj = an.y > 0.65
                         ? vWorldPos.xz
                         : (an.x > 0.65 ? vWorldPos.zy : vWorldPos.xy);
                     texCol = texture(uTex, uvProj * uTexScale).rgb;
-                    albedo = mix(uColor, uColor * (0.48 + texCol * 0.85), uTexStrength);
+                    texLum = dot(texCol, vec3(0.299, 0.587, 0.114));
+                    albedo = mix(uColor, uColor * (0.50 + texCol * 0.88), uTexStrength);
                 }
+
+                // Subtle micro-bump from texture luminance for crisp fabric weave & skin pores
+                if (uMaterialMode > 0.5 && uMaterialMode < 2.5) {
+                    vec3 dpx = dFdx(vWorldPos);
+                    vec3 dpy = dFdy(vWorldPos);
+                    vec3 bGrad = dpx * dFdx(texLum) + dpy * dFdy(texLum);
+                    float bl = length(bGrad);
+                    if (bl > 1e-5) {
+                        float bAmp = (uMaterialMode > 1.5) ? 0.24 : 0.08;
+                        N = normalize(N - (bGrad / max(bl, 0.02)) * clamp(bl * 8.0 * bAmp, 0.0, 0.22));
+                    }
+                }
+            }
+
+            // Textile Mechanics: dynamic joint-bend compression folds & contact AO shadows
+            if (uMaterialMode > 1.5 && uMaterialMode < 2.5) {
+                float foldWave = sin(vLocalPos.y * 42.0 + sin(vLocalPos.x * 26.0) * 1.4) * 0.5 + 0.5;
+                float fineCrease = sin(vLocalPos.y * 85.0 - vLocalPos.z * 32.0) * 0.5 + 0.5;
+                float wrinkle = mix(foldWave, fineCrease, 0.35);
+                float foldAmt = clamp(uFoldAmount + 0.22, 0.0, 1.0);
+                // Darken concave fabric creases subtly for realistic draped clothing depth
+                float creaseAO = mix(1.0, 0.72 + wrinkle * 0.34, foldAmt * 0.58);
+                // Soft vertical seam/hem contact darkening near edges
+                float waistShadow = smoothstep(-0.24, -0.06, vLocalPos.y) * 0.12 + 0.88;
+                albedo *= creaseAO * waistShadow;
+                // Tilt normal subtly along textile folds
+                float fSlope = cos(vLocalPos.y * 42.0 + sin(vLocalPos.x * 26.0) * 1.4) * foldAmt * 0.20;
+                N = normalize(N + vec3(0.0, fSlope, fSlope * 0.5));
             }
 
             float rawNdotL = dot(N, L);
             float NdotL = max(rawNdotL, 0.0);
-            float wrapDiff = clamp((rawNdotL + 0.16) / 1.16, 0.0, 1.0);
-            vec3 hemi = mix(vec3(0.32, 0.29, 0.26), vec3(0.46, 0.56, 0.68), N.y * 0.5 + 0.5);
-            vec3 sun = vec3(1.14, 1.06, 0.96);
+            float wrapDiff = clamp((rawNdotL + 0.20) / 1.20, 0.0, 1.0);
+            vec3 hemi = mix(vec3(0.30, 0.28, 0.26), vec3(0.46, 0.56, 0.68), N.y * 0.5 + 0.5);
+            vec3 sun = vec3(1.16, 1.07, 0.96);
+
+            vec3 diffuseLight;
+            vec3 extraSpec = vec3(0.0);
+            if (uMaterialMode > 0.5 && uMaterialMode < 1.5) {
+                // Warm Subsurface Scattering (SSS) terminator for lifelike human skin!
+                float sssBand = smoothstep(-0.35, 0.18, rawNdotL) * (1.0 - smoothstep(0.18, 0.65, rawNdotL));
+                vec3 sssTint = vec3(0.95, 0.34, 0.22) * sssBand * 0.22;
+                diffuseLight = hemi * 0.96 + sun * mix(NdotL, wrapDiff, 0.42) * 0.86 + sssTint;
+                // Soft natural skin oil sheen
+                float skinSpec = pow(max(dot(N, H), 1e-4), 22.0) * 0.14 * NdotL;
+                extraSpec = sun * skinSpec;
+            } else if (uMaterialMode > 1.5 && uMaterialMode < 2.5) {
+                // Fabric Sheen (Velvet/Cotton/Stretch-Leggings grazing rim reflection)
+                float grazing = pow(max(1.0 - max(dot(N, V), 0.0), 1e-4), 2.8);
+                float sheenStrength = mix(0.28, 0.14, clamp(uRoughness, 0.0, 1.0));
+                diffuseLight = hemi * 0.95 + sun * mix(NdotL, wrapDiff, 0.34) * 0.86;
+                extraSpec = mix(albedo, vec3(1.0), 0.38) * grazing * sheenStrength;
+            } else if (uMaterialMode > 2.5 && uMaterialMode < 3.5) {
+                // Hair anisotropic silky sheen band
+                vec3 T = normalize(cross(N, vec3(1.0, 0.0, 0.0)) + vec3(0.0, 0.001, 0.0));
+                float TdotH = dot(T, H);
+                float aniso = pow(max(sqrt(max(1.0 - TdotH * TdotH, 0.0)), 1e-4), 18.0);
+                diffuseLight = hemi * 0.88 + sun * mix(NdotL, wrapDiff, 0.35) * 0.88;
+                extraSpec = mix(albedo * 1.4, vec3(1.0, 0.96, 0.88), 0.38) * aniso * 0.36 * (0.35 + 0.65 * NdotL);
+            } else if (uMaterialMode > 3.5) {
+                // Reflective shimmering lake/coastal water with Fresnel sky reflection
+                float fresnel = pow(max(1.0 - max(dot(N, V), 0.0), 1e-4), 3.2);
+                vec3 skyRefl = vec3(0.54, 0.78, 0.96);
+                diffuseLight = hemi * 0.82 + sun * NdotL * 0.70;
+                extraSpec = skyRefl * fresnel * 0.65 + sun * pow(max(dot(N, H), 1e-4), 96.0) * 0.95;
+            } else {
+                diffuseLight = hemi * 0.94 + sun * mix(NdotL, wrapDiff, 0.28) * 0.88;
+            }
 
             float specPow = mix(84.0, 8.0, clamp(uRoughness, 0.0, 1.0));
-            float specStr = mix(0.72, 0.02, clamp(uRoughness, 0.0, 1.0));
+            float specStr = (uMaterialMode > 0.5 && uMaterialMode < 3.5) ? 0.06 : mix(0.72, 0.02, clamp(uRoughness, 0.0, 1.0));
             float spec = pow(max(dot(N, H), 1e-4), specPow) * specStr * NdotL;
-            float rim = pow(max(1.0 - max(dot(N, V), 0.0), 1e-4), 3.4) * mix(0.28, 0.08, clamp(uRoughness, 0.0, 1.0));
+            float rim = pow(max(1.0 - max(dot(N, V), 0.0), 1e-4), 3.4) * mix(0.24, 0.06, clamp(uRoughness, 0.0, 1.0));
 
-            vec3 col = albedo * (hemi * 0.94 + sun * mix(NdotL, wrapDiff, 0.28) * 0.88)
-                + sun * spec
-                + vec3(0.84, 0.91, 0.98) * rim;
+            vec3 col = albedo * diffuseLight + extraSpec + sun * spec + vec3(0.84, 0.91, 0.98) * rim;
 
             float dist = length(uCamPos - vWorldPos);
-            float fog = smoothstep(20.0, 56.0, dist);
-            col = mix(col, vec3(0.62, 0.79, 0.94), fog * 0.52);
+            float fog = smoothstep(24.0, 62.0, dist);
+            vec3 fogCol = (dot(uFogColor, vec3(1.0)) > 0.05) ? uFogColor : vec3(0.62, 0.79, 0.94);
+            col = mix(col, fogCol, fog * 0.48);
 
             col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
             fragColor = vec4(clamp(col, 0.0, 1.0), uAlpha);
         }
     """
 
-    // --- 3. Blazing-Fast Analytical Daylight Sky Dome (zero heavy per-pixel FBM loops!) ---
+    // --- 3. Atmospheric Per-Crag Daylight Sky Dome ---
     const val SKY_VERTEX = """#version 300 es
         const vec2 VERTS[3] = vec2[3](
             vec2(-1.0, -1.0),
@@ -290,13 +411,16 @@ object ClimbingShaders {
     const val SKY_FRAGMENT = """#version 300 es
         precision mediump float;
         in vec2 vScreen;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uSkyHorizon;
+        uniform vec2 uSunScreenPos;
         out vec4 fragColor;
 
         void main() {
-            vec3 zenith = vec3(0.11, 0.38, 0.78);
-            vec3 upper = vec3(0.24, 0.56, 0.89);
-            vec3 mid = vec3(0.50, 0.76, 0.96);
-            vec3 horizon = vec3(0.84, 0.92, 0.98);
+            vec3 zenith = (dot(uSkyZenith, vec3(1.0)) > 0.05) ? uSkyZenith : vec3(0.11, 0.38, 0.78);
+            vec3 horizon = (dot(uSkyHorizon, vec3(1.0)) > 0.05) ? uSkyHorizon : vec3(0.84, 0.92, 0.98);
+            vec3 upper = mix(horizon, zenith, 0.70);
+            vec3 mid = mix(horizon, zenith, 0.36);
             float y = clamp(vScreen.y, 0.0, 1.0);
             float x = vScreen.x;
 
@@ -309,19 +433,18 @@ object ClimbingShaders {
                 sky = mix(horizon, mid, y / 0.42);
             }
 
-            // Warm sunlit atmospheric haze near the lower horizon right side
-            vec2 sunPos = vec2(0.80, 0.83);
+            vec2 sunPos = (uSunScreenPos.x > 0.01 || uSunScreenPos.y > 0.01) ? uSunScreenPos : vec2(0.80, 0.83);
             float sunDist = length(vScreen - sunPos);
-            float horizonWarmth = exp(-(y - 0.24) * (y - 0.24) * 18.0) * (0.35 + 0.65 * x);
-            sky += vec3(0.11, 0.07, 0.02) * horizonWarmth;
+            float horizonWarmth = exp(-(y - 0.24) * (y - 0.24) * 16.0) * (0.35 + 0.65 * x);
+            sky += vec3(0.12, 0.07, 0.02) * horizonWarmth;
 
             // High wispy cirrus streaks
             float c1 = sin(x * 8.2 + sin(y * 16.0) * 0.65) * sin((y - 0.56) * 10.5);
             float c2 = sin(x * 15.0 - 1.7 + y * 5.0) * sin((y - 0.72) * 15.0);
             float cirrus = smoothstep(0.32, 0.88, c1 * 0.62 + c2 * 0.44) * smoothstep(0.46, 0.64, y);
-            sky = mix(sky, vec3(0.96, 0.97, 0.99), cirrus * 0.28);
+            sky = mix(sky, vec3(0.96, 0.97, 0.99), cirrus * 0.26);
 
-            // Soft sunlit alpine cumulus puffs with bright warm tops and cool blue undersides
+            // Soft sunlit alpine cumulus puffs
             float puffA = exp(-dot((vScreen - vec2(0.19, 0.70)) * vec2(3.6, 8.8), (vScreen - vec2(0.19, 0.70)) * vec2(3.6, 8.8)))
                 + 0.78 * exp(-dot((vScreen - vec2(0.28, 0.72)) * vec2(4.4, 9.6), (vScreen - vec2(0.28, 0.72)) * vec2(4.4, 9.6)))
                 + 0.55 * exp(-dot((vScreen - vec2(0.11, 0.68)) * vec2(5.2, 11.2), (vScreen - vec2(0.11, 0.68)) * vec2(5.2, 11.2)));
@@ -331,9 +454,8 @@ object ClimbingShaders {
             float cloudAlpha = clamp(smoothstep(0.45, 0.96, max(max(puffA, puffB), puffC)), 0.0, 1.0);
             float cloudShade = smoothstep(0.64, 0.80, y + 0.06 * sin(x * 12.0));
             vec3 cloudCol = mix(vec3(0.79, 0.86, 0.94), vec3(0.99, 0.98, 0.95), cloudShade);
-            sky = mix(sky, cloudCol, cloudAlpha * 0.58);
+            sky = mix(sky, cloudCol, cloudAlpha * 0.54);
 
-            // Soft sun glow & crisp sunlit disc
             sky += vec3(1.0, 0.93, 0.78) * exp(-sunDist * sunDist * 16.0) * 0.34;
             sky += vec3(1.0, 0.98, 0.90) * smoothstep(0.058, 0.015, sunDist) * 0.48;
             fragColor = vec4(clamp(sky, 0.0, 1.0), 1.0);

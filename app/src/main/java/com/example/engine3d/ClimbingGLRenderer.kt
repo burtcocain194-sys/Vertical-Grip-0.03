@@ -7,15 +7,17 @@ import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import com.example.R
-import com.example.data.IndoorRoutes
 import com.example.model.CharacterVisualProfile
 import com.example.model.ClimbPhase
+import com.example.model.ClimbingRoute
 import com.example.model.EnvironmentTheme
-import com.example.model.HoldType
 import com.example.model.LimbType
+import com.example.model.LoweringMood
+import com.example.model.PantsStyle
 import com.example.model.ParticleKind
 import com.example.model.PhysicsSnapshot
 import com.example.model.QuickdrawBolt
+import com.example.model.TopStyle
 import com.example.model.Vec2
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -35,6 +37,13 @@ enum class CameraViewMode(val label: String) {
     LOW_ANGLE("Blick hoch")
 }
 
+data class CragRouteMarkerPos(
+    val routeId: String,
+    val screenX: Float,
+    val screenY: Float,
+    val visible: Boolean
+)
+
 data class RenderOverlayState(
     val snapshot: PhysicsSnapshot,
     val showHeatmap: Boolean = false,
@@ -49,9 +58,11 @@ data class RenderOverlayState(
     val orbitPitchDeg: Float = 0f,
     val cameraHeightOffset: Float = 0f,
     val characterVisual: CharacterVisualProfile? = null,
-    val hallBrowseMode: Boolean = false,
-    val hallPanX: Float = 3.5f,
-    val hallSelectedRouteId: String? = null
+    val cragBrowseMode: Boolean = false,
+    val cragPanX: Float = 14.5f,
+    val cragZoom: Float = 1.0f,
+    val cragSelectedRouteId: String? = null,
+    val cragRoutes: List<ClimbingRoute> = emptyList()
 )
 
 internal class GlMesh(data: MeshData) {
@@ -210,6 +221,13 @@ private class RockUniforms(prog: Int) {
     val uWetness = GLES30.glGetUniformLocation(prog, "uWetness")
     val uBumpStrength = GLES30.glGetUniformLocation(prog, "uBumpStrength")
     val uRockTint = GLES30.glGetUniformLocation(prog, "uRockTint")
+    val uFogColor = GLES30.glGetUniformLocation(prog, "uFogColor")
+}
+
+private class SkyUniforms(prog: Int) {
+    val uSkyZenith = GLES30.glGetUniformLocation(prog, "uSkyZenith")
+    val uSkyHorizon = GLES30.glGetUniformLocation(prog, "uSkyHorizon")
+    val uSunScreenPos = GLES30.glGetUniformLocation(prog, "uSunScreenPos")
 }
 
 internal class SolidUniforms(prog: Int) {
@@ -224,17 +242,36 @@ internal class SolidUniforms(prog: Int) {
     val uUseTex = GLES30.glGetUniformLocation(prog, "uUseTex")
     val uTexScale = GLES30.glGetUniformLocation(prog, "uTexScale")
     val uTexStrength = GLES30.glGetUniformLocation(prog, "uTexStrength")
+    val uMaterialMode = GLES30.glGetUniformLocation(prog, "uMaterialMode")
+    val uFoldAmount = GLES30.glGetUniformLocation(prog, "uFoldAmount")
+    val uFogColor = GLES30.glGetUniformLocation(prog, "uFogColor")
 
     private var lastUseTex = -1f
     private var lastTexId = -1
     private var lastScale = -1f
     private var lastStrength = -1f
+    private var lastMaterialMode = -1f
+    private var lastFoldAmount = -1f
 
     fun invalidateCache() {
         lastUseTex = -1f
         lastTexId = -1
         lastScale = -1f
         lastStrength = -1f
+        lastMaterialMode = -1f
+        lastFoldAmount = -1f
+    }
+
+    fun setMaterialMode(mode: Float, foldAmount: Float = 0f) {
+        if (lastMaterialMode != mode) {
+            GLES30.glUniform1f(uMaterialMode, mode)
+            lastMaterialMode = mode
+        }
+        val clampedFold = foldAmount.coerceIn(0f, 1f)
+        if (kotlin.math.abs(lastFoldAmount - clampedFold) > 0.02f) {
+            GLES30.glUniform1f(uFoldAmount, clampedFold)
+            lastFoldAmount = clampedFold
+        }
     }
 
     fun bindNoTex() {
@@ -292,9 +329,13 @@ class ClimbingGLRenderer(
 
     private var rockU: RockUniforms? = null
     private var solidU: SolidUniforms? = null
+    private var skyU: SkyUniforms? = null
+    private var onCragMarkersProjected: ((List<CragRouteMarkerPos>) -> Unit)? = null
+    private var lastMarkerEmitNanos = 0L
 
     private val rockPhotoTexIds = mutableMapOf<Int, Int>()
     private var texClothingId = 0
+    private var texRibbedFabricId = 0
     private var texSkinId = 0
     private var texGroundId = 0
     private var texPlantsId = 0
@@ -314,16 +355,6 @@ class ClimbingGLRenderer(
     private var boxMesh: GlMesh? = null
     private var coneMesh: GlMesh? = null
     private var mountainMesh: GlMesh? = null
-    private var triWallMeshes: List<TriPanel> = emptyList()
-    private var triWallDimsKey: String = ""
-    // Sculpted realistic indoor climbing hold meshes
-    private var jugMesh: GlMesh? = null
-    private var ledgeMesh: GlMesh? = null
-    private var pinchMesh: GlMesh? = null
-    private var crimpMesh: GlMesh? = null
-    private var sloperMesh: GlMesh? = null
-    private var footholdMesh: GlMesh? = null
-    private var sidepullMesh: GlMesh? = null
     private var upperBinerFrameMesh: GlMesh? = null
     private var upperBinerGateMesh: GlMesh? = null
     private var lowerBinerFrameMesh: GlMesh? = null
@@ -370,6 +401,10 @@ class ClimbingGLRenderer(
 
     fun setPhysicsStepper(stepper: (Float) -> PhysicsSnapshot) {
         physicsCallback = stepper
+    }
+
+    fun setMarkerProjectionCallback(cb: ((List<CragRouteMarkerPos>) -> Unit)?) {
+        onCragMarkersProjected = cb
     }
 
     fun setSurfaceField(field: RockSurfaceField) {
@@ -434,6 +469,7 @@ class ClimbingGLRenderer(
 
         rockU = RockUniforms(rockProgram)
         solidU = SolidUniforms(solidProgram)
+        skyU = SkyUniforms(skyProgram)
 
         val skyVaos = IntArray(1)
         GLES30.glGenVertexArrays(1, skyVaos, 0)
@@ -447,13 +483,6 @@ class ClimbingGLRenderer(
         coneMesh = GlMesh(MeshBuilders.buildCone(10))
         mountainMesh = GlMesh(MeshBuilders.buildMountainBackdrop())
         charMeshes.init()
-        jugMesh = GlMesh(HoldMeshBuilders.buildJugMesh())
-        ledgeMesh = GlMesh(HoldMeshBuilders.buildLedgeMesh())
-        pinchMesh = GlMesh(HoldMeshBuilders.buildPinchMesh())
-        crimpMesh = GlMesh(HoldMeshBuilders.buildCrimpMesh())
-        sloperMesh = GlMesh(HoldMeshBuilders.buildSloperMesh())
-        footholdMesh = GlMesh(HoldMeshBuilders.buildFootholdMesh())
-        sidepullMesh = GlMesh(HoldMeshBuilders.buildOverhangSidepullMesh())
         upperBinerFrameMesh = GlMesh(QuickdrawMeshBuilders.buildCarabinerFrame(isLowerRopeBiner = false))
         upperBinerGateMesh = GlMesh(QuickdrawMeshBuilders.buildCarabinerGate(isBent = false))
         lowerBinerFrameMesh = GlMesh(QuickdrawMeshBuilders.buildCarabinerFrame(isLowerRopeBiner = true))
@@ -463,10 +492,11 @@ class ClimbingGLRenderer(
         hexNutMesh = GlMesh(QuickdrawMeshBuilders.buildHexNut())
 
         rockPhotoTexIds.clear()
-        texClothingId = getOrLoadRockPhotoTexture(com.example.R.drawable.tex_clothing_photo)
-        texSkinId = getOrLoadRockPhotoTexture(com.example.R.drawable.tex_skin_photo)
-        texGroundId = getOrLoadRockPhotoTexture(com.example.R.drawable.tex_ground_photo)
-        texPlantsId = getOrLoadRockPhotoTexture(com.example.R.drawable.tex_plants_photo)
+        texClothingId = getOrLoadRockPhotoTexture(R.drawable.tex_clothing_photo)
+        texRibbedFabricId = getOrLoadRockPhotoTexture(R.drawable.tex_ribbed_fabric)
+        texSkinId = getOrLoadRockPhotoTexture(R.drawable.tex_skin_photo)
+        texGroundId = getOrLoadRockPhotoTexture(R.drawable.tex_ground_photo)
+        texPlantsId = getOrLoadRockPhotoTexture(R.drawable.tex_plants_photo)
         textures.init()
         mainRopeMesh.init()
         clipRopeMesh.init()
@@ -512,18 +542,20 @@ class ClimbingGLRenderer(
         }
 
         val state = overlayRef.get() ?: return
-        val snap = physicsCallback?.invoke(dt) ?: state.snapshot
+        val snap = if (state.cragBrowseMode) state.snapshot else (physicsCallback?.invoke(dt) ?: state.snapshot)
+        val activeCragId = snap.route.cragId
+        val nature = RockPhotoStyles.natureForCragId(activeCragId)
 
-        val targetHeat = if (state.showHeatmap || state.brushActive) 1f else 0f
+        val targetHeat = if (!state.cragBrowseMode && (state.showHeatmap || state.brushActive)) 1f else 0f
         heatmapBlend += (targetHeat - heatmapBlend) * 0.14f
 
-        val focusX = if (state.hallBrowseMode) {
-            state.hallPanX.coerceIn(0.8f, field.worldWidth - 0.8f)
+        val focusX = if (state.cragBrowseMode) {
+            state.cragPanX.coerceIn(1.5f, (field.worldWidth - 1.5f).coerceAtLeast(1.5f))
         } else {
             snap.pelvis.x.coerceIn(1.2f, field.worldWidth - 1.2f)
         }
-        val focusY = if (state.hallBrowseMode) {
-            (2.85f + state.cameraHeightOffset).coerceIn(1.4f, field.worldHeight - 1.2f)
+        val focusY = if (state.cragBrowseMode) {
+            (field.worldHeight * 0.44f + state.cameraHeightOffset).coerceIn(2.6f, field.worldHeight - 1.8f)
         } else if (snap.isStandingOnGround) {
             (snap.pelvis.y + 0.56f + state.cameraHeightOffset).coerceIn(1.32f, field.worldHeight - 1.0f)
         } else {
@@ -531,25 +563,24 @@ class ClimbingGLRenderer(
         }
         val focusZ = wallSurfaceZ(field, snap.environmentTheme, focusX, focusY)
 
-        // Smooth continuous orbital angles controlled by touch-dragging on the center canvas
+        // Smooth continuous orbital angles controlled by touch-dragging
         val baseYawRad = Math.toRadians(state.orbitYawDeg.toDouble()).toFloat()
         val basePitchRad = Math.toRadians(state.orbitPitchDeg.toDouble()).toFloat()
 
         val aspect = viewportW.toFloat() / viewportH.toFloat()
         val camDist = when {
-            state.hallBrowseMode -> if (aspect < 0.7f) 7.6f else 6.0f
-            snap.environmentTheme == EnvironmentTheme.PLAYGROUND_PYRAMID -> if (aspect < 0.7f) 6.6f else 5.6f
-            snap.environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE -> if (aspect < 0.7f) 6.2f else 5.0f
-            snap.environmentTheme == EnvironmentTheme.INDOOR_GYM || snap.environmentTheme == EnvironmentTheme.INDOOR_LEAD_ARENA -> if (aspect < 0.7f) 6.2f else 5.1f
+            state.cragBrowseMode -> (if (aspect < 0.7f) 18.5f else 15.0f) / state.cragZoom.coerceIn(0.6f, 2.2f)
+            snap.phase == ClimbPhase.LOWERING -> if (aspect < 0.7f) 7.4f else 6.1f
             snap.isStandingOnGround -> if (aspect < 0.7f) 6.8f else 5.6f
             else -> if (aspect < 0.7f) 6.3f else 5.2f
         }
 
         val isFpvClip = snap.ropeClip.isHoldingRope &&
             (snap.ropeClip.nearbyBoltPos ?: snap.ropeClip.clippedSnapBoltPos) != null &&
-            !state.hallBrowseMode
-        val shakeX = if (snap.screenShake > 0f && !state.hallBrowseMode) sin(snap.elapsedMs * 0.08f) * snap.screenShake * 0.12f else 0f
-        val shakeY = if (snap.screenShake > 0f && !state.hallBrowseMode) cos(snap.elapsedMs * 0.11f) * snap.screenShake * 0.09f else 0f
+            !state.cragBrowseMode &&
+            snap.phase != ClimbPhase.LOWERING
+        val shakeX = if (snap.screenShake > 0f && !state.cragBrowseMode) sin(snap.elapsedMs * 0.08f) * snap.screenShake * 0.12f else 0f
+        val shakeY = if (snap.screenShake > 0f && !state.cragBrowseMode) cos(snap.elapsedMs * 0.11f) * snap.screenShake * 0.09f else 0f
 
         val targetPos: Vec3
         val desiredCam: Vec3
@@ -566,7 +597,6 @@ class ClimbingGLRenderer(
             val fpvShakeY = cos(tSec * 26f) * tremor * 0.007f + shakeY * 0.2f
             val sideSign = if (snap.ropeClip.quickdrawGateOnRight) 1f else -1f
             val binerY = bp.y - 0.245f
-            // Frame quickdraw, swinging bent-gate carabiner, flexible rope loop, AND the hand holding it!
             val midX = bp.x * 0.68f + clipTip.x * 0.32f
             val midY = bp.y * 0.12f + binerY * 0.56f + clipHand.y * 0.32f
             val midZ = binerZ
@@ -582,14 +612,14 @@ class ClimbingGLRenderer(
             targetPos = Vec3(focusX, focusY, focusZ + 0.18f)
             desiredCam = Vec3(
                 x = targetPos.x + sin(baseYawRad) * cos(basePitchRad) * camDist + shakeX,
-                y = (targetPos.y + sin(basePitchRad) * camDist + 0.25f + shakeY).coerceAtLeast(0.75f),
+                y = (targetPos.y + sin(basePitchRad) * camDist + (if (state.cragBrowseMode) -0.4f else 0.25f) + shakeY).coerceAtLeast(0.95f),
                 z = targetPos.z + cos(baseYawRad) * cos(basePitchRad) * camDist
             )
-            camLerp = (dt * 26.0f).coerceIn(0.40f, 0.90f)
+            camLerp = (dt * (if (state.cragBrowseMode) 12.0f else 26.0f)).coerceIn(0.22f, 0.90f)
         }
 
         curCamPos += (desiredCam - curCamPos) * camLerp
-        curTarget += (targetPos - curTarget) * (dt * (if (isFpvClip) 30.0f else 24.0f)).coerceIn(0.40f, 0.92f)
+        curTarget += (targetPos - curTarget) * (dt * (if (isFpvClip) 30.0f else if (state.cragBrowseMode) 14.0f else 24.0f)).coerceIn(0.24f, 0.92f)
         lastCamPos = curCamPos
 
         Matrix.setLookAtM(
@@ -603,27 +633,53 @@ class ClimbingGLRenderer(
             Matrix.invertM(invVpMatrix, 0, vpMatrix, 0)
         }
 
-        EnvironmentRenderer.clearColorFor(snap.environmentTheme)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-
-        // 1. Atmospheric sky gradient (for outdoor themes only)
-        if (!EnvironmentRenderer.isIndoor(snap.environmentTheme)) {
-            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-            GLES30.glUseProgram(skyProgram)
-            GLES30.glBindVertexArray(skyVao)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-            GLES30.glBindVertexArray(0)
-            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        // Project 3D route markers onto screen space during Crag Browse Mode
+        if (state.cragBrowseMode && state.cragRoutes.isNotEmpty() && (now - lastMarkerEmitNanos) >= 32_000_000L) {
+            lastMarkerEmitNanos = now
+            val projected = state.cragRoutes.map { rt ->
+                val rx = rt.bolts.firstOrNull()?.x ?: (field.worldWidth * 0.5f)
+                val ry = (rt.heightMeters * 0.52f).coerceIn(2.6f, field.worldHeight - 1.2f)
+                val rz = field.surfaceZ(rx, ry) + 0.55f
+                val outVec = FloatArray(4)
+                Matrix.multiplyMV(outVec, 0, vpMatrix, 0, floatArrayOf(rx, ry, rz, 1f), 0)
+                if (outVec[3] > 0.1f) {
+                    val ndcX = outVec[0] / outVec[3]
+                    val ndcY = outVec[1] / outVec[3]
+                    val sx = (ndcX * 0.5f + 0.5f) * viewportW
+                    val sy = (0.5f - ndcY * 0.5f) * viewportH
+                    val vis = ndcX in -1.15f..1.15f && ndcY in -1.15f..1.15f
+                    CragRouteMarkerPos(rt.id, sx, sy, vis)
+                } else {
+                    CragRouteMarkerPos(rt.id, -999f, -999f, false)
+                }
+            }
+            onCragMarkersProjected?.invoke(projected)
         }
 
-        // 2. Active Career / Free-Climb 3D Environment
+        EnvironmentRenderer.clearColorFor(snap.environmentTheme, activeCragId)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+
+        // 1. Atmospheric per-crag sky gradient with custom zenith/horizon colors
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glUseProgram(skyProgram)
+        skyU?.let { sk ->
+            GLES30.glUniform3f(sk.uSkyZenith, nature.skyZenith.first, nature.skyZenith.second, nature.skyZenith.third)
+            GLES30.glUniform3f(sk.uSkyHorizon, nature.skyHorizon.first, nature.skyHorizon.second, nature.skyHorizon.third)
+            GLES30.glUniform2f(sk.uSunScreenPos, 0.78f, 0.84f)
+        }
+        GLES30.glBindVertexArray(skyVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        GLES30.glBindVertexArray(0)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+
+        // 2. Active Outdoor Crag Nature Scenery
         val su = solidU ?: return
         GLES30.glUseProgram(solidProgram)
-        setSolidGlobals(su, 1f)
+        setSolidGlobals(su, 1f, nature.fogColor)
 
         EnvironmentRenderer.renderBackdrop(
             theme = snap.environmentTheme,
-            elapsedMs = snap.elapsedMs,
+            elapsedMs = if (state.cragBrowseMode) System.currentTimeMillis() % 1_000_000L else snap.elapsedMs,
             worldWidth = field.worldWidth,
             worldHeight = field.worldHeight,
             drawBox = { pos, sx, sy, sz, r, g, b, rough ->
@@ -639,21 +695,18 @@ class ClimbingGLRenderer(
                 drawCylSegment(su, a, b, rad, r, g, bCol, rough)
             },
             drawMountains = {
-                val style = RockPhotoStyles.forRouteId(field.route.id)
+                val style = RockPhotoStyles.forCragId(activeCragId)
                 val mTex = getOrLoadRockPhotoTexture(style.primaryResId).takeIf { it != 0 } ?: textures.rockDetail
-                // Far distant snow-capped alpine peaks (untextured atmospheric blue-white haze = faster!)
                 su.bindNoTex()
                 Matrix.setIdentityM(modelMatrix, 0)
                 Matrix.translateM(modelMatrix, 0, -4.5f, 2.2f, -12.0f)
                 Matrix.scaleM(modelMatrix, 0, 1.32f, 1.48f, 1.0f)
                 drawSolidMesh(su, mountainMesh!!, 0.74f, 0.82f, 0.92f, 0.98f)
-                // Mid-range sunlit limestone alpine ridges with photo rock texture
                 su.bindWorldTex(mTex, 0.08f, 0.34f)
                 Matrix.setIdentityM(modelMatrix, 0)
                 Matrix.translateM(modelMatrix, 0, 2.8f, 0.6f, -3.5f)
                 Matrix.scaleM(modelMatrix, 0, 1.08f, 1.06f, 1.0f)
                 drawSolidMesh(su, mountainMesh!!, 0.44f, 0.52f, 0.62f, 0.96f)
-                // Near forested spruce foothills bridging valley into the mountain range
                 su.bindNoTex()
                 Matrix.setIdentityM(modelMatrix, 0)
                 Matrix.translateM(modelMatrix, 0, -1.5f, -2.4f, 5.5f)
@@ -661,18 +714,15 @@ class ClimbingGLRenderer(
                 drawSolidMesh(su, mountainMesh!!, 0.21f, 0.35f, 0.24f, 0.96f)
             },
             drawRockCliff = {
-                renderRockCliff(field, state, snap)
+                renderRockCliff(field, state, snap, nature.fogColor)
                 GLES30.glUseProgram(solidProgram)
-                setSolidGlobals(su, 1f)
+                setSolidGlobals(su, 1f, nature.fogColor)
             },
             drawPine = { pos, scale ->
                 drawPineTree(su, pos, scale)
             },
             drawCloud = { pos, scale ->
                 drawCloud(su, pos, scale)
-            },
-            drawTriangulatedWall = { w, h, isLeadArena ->
-                drawTriangulatedIndoorWall(su, w, h, isLeadArena)
             },
             drawEllipsoid = { pos, rx, ry, rz, r, g, b, rough ->
                 drawEllipsoid(su, pos, rx, ry, rz, r, g, b, rough)
@@ -689,23 +739,23 @@ class ClimbingGLRenderer(
             groundTexId = texGroundId,
             plantsTexId = texPlantsId,
             bindWorldTex = { id, scale, strength -> su.bindWorldTex(id, scale, strength) },
-            bindNoTex = { su.bindNoTex() }
+            bindNoTex = { su.bindNoTex() },
+            cragId = activeCragId,
+            setMaterialMode = { mode -> su.setMaterialMode(mode) }
         )
 
-        // 3. Indoor Multi-Route Holds, Hardware, Rope, Clipping Arc, Anatomical Character
+        // 3. Hardware, Rope, Clipping Arc, Lifelike Character (or route lines in browse mode)
         GLES30.glUseProgram(solidProgram)
-        setSolidGlobals(su, 1f)
+        setSolidGlobals(su, 1f, nature.fogColor)
         su.bindNoTex()
 
-        if (EnvironmentRenderer.isIndoor(snap.environmentTheme)) {
-            val highlightId = if (state.hallBrowseMode) state.hallSelectedRouteId else snap.activeIndoorRouteId
-            renderIndoorColoredHolds(su, field, snap, highlightId)
-        }
-        if (snap.hasRope && !state.hallBrowseMode) {
-            renderQuickdrawsAndAnchor(su, field, snap)
-            renderDynamicRope(su, field, snap)
-        }
-        if (!state.hallBrowseMode) {
+        if (state.cragBrowseMode) {
+            renderCragBrowseRouteLines(su, field, state)
+        } else {
+            if (snap.hasRope) {
+                renderQuickdrawsAndAnchor(su, field, snap)
+                renderDynamicRope(su, field, snap)
+            }
             if (isFpvClip) {
                 renderClipHandCloseUp(su, field, snap, state.characterVisual)
             } else {
@@ -713,8 +763,8 @@ class ClimbingGLRenderer(
             }
         }
 
-        // 4. Soft chalk / water splash particles
-        if (snap.particles.isNotEmpty()) {
+        // 4. Soft chalk / splash particles
+        if (!state.cragBrowseMode && snap.particles.isNotEmpty()) {
             GLES30.glEnable(GLES30.GL_BLEND)
             GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
             renderParticles(su, field, snap)
@@ -722,7 +772,35 @@ class ClimbingGLRenderer(
         }
     }
 
-    private fun renderRockCliff(field: RockSurfaceField, state: RenderOverlayState, snap: PhysicsSnapshot) {
+    private fun renderCragBrowseRouteLines(su: SolidUniforms, field: RockSurfaceField, state: RenderOverlayState) {
+        su.bindNoTex()
+        su.setMaterialMode(0f)
+        for (rt in state.cragRoutes) {
+            val isSelected = rt.id == state.cragSelectedRouteId
+            val r = if (isSelected) 0.98f else 0.90f
+            val g = if (isSelected) 0.72f else 0.90f
+            val b = if (isSelected) 0.18f else 0.88f
+            val rad = if (isSelected) 0.036f else 0.018f
+            val sortedBolts = rt.bolts.sortedBy { it.y }
+            for (i in sortedBolts.indices) {
+                val bolt = sortedBolts[i]
+                val bz = field.surfaceZ(bolt.x, bolt.y) + 0.14f
+                drawSphere(su, Vec3(bolt.x, bolt.y, bz), if (bolt.isAnchor) (if (isSelected) 0.16f else 0.11f) else (if (isSelected) 0.09f else 0.06f), r, g, b, 0.25f)
+                if (i + 1 < sortedBolts.size) {
+                    val nb = sortedBolts[i + 1]
+                    val nbz = field.surfaceZ(nb.x, nb.y) + 0.14f
+                    drawCylSegment(su, Vec3(bolt.x, bolt.y, bz), Vec3(nb.x, nb.y, nbz), rad, r, g, b, 0.45f)
+                }
+            }
+        }
+    }
+
+    private fun renderRockCliff(
+        field: RockSurfaceField,
+        state: RenderOverlayState,
+        snap: PhysicsSnapshot,
+        fogColor: Triple<Float, Float, Float>
+    ) {
         val ru = rockU ?: return
         GLES30.glUseProgram(rockProgram)
 
@@ -733,6 +811,7 @@ class ClimbingGLRenderer(
         GLES30.glUniformMatrix4fv(ru.uModel, 1, false, modelMatrix, 0)
         GLES30.glUniform3f(ru.uCamPos, lastCamPos.x, lastCamPos.y, lastCamPos.z)
         GLES30.glUniform3f(ru.uSunDir, sunDir.x, sunDir.y, sunDir.z)
+        GLES30.glUniform3f(ru.uFogColor, fogColor.first, fogColor.second, fogColor.third)
 
         val lh = snap.limbs[LimbType.LEFT_HAND]?.position ?: snap.chest
         val rh = snap.limbs[LimbType.RIGHT_HAND]?.position ?: snap.chest
@@ -754,7 +833,7 @@ class ClimbingGLRenderer(
         }
 
         val dragLimb = snap.activeDragLimb?.let { snap.limbs[it] }
-        if (dragLimb != null && !state.brushActive && !snap.ropeClip.isHoldingRope) {
+        if (dragLimb != null && !state.brushActive && !snap.ropeClip.isHoldingRope && !state.cragBrowseMode) {
             val s = field.sampleSurface(dragLimb.position.x, dragLimb.position.y)
             GLES30.glUniform1f(ru.uAimActive, 1f)
             GLES30.glUniform3f(ru.uAimPos, dragLimb.position.x, dragLimb.position.y, s.z)
@@ -763,7 +842,7 @@ class ClimbingGLRenderer(
             GLES30.glUniform1f(ru.uAimActive, 0f)
         }
 
-        val style = RockPhotoStyles.forRouteId(field.route.id)
+        val style = RockPhotoStyles.forCragId(snap.route.cragId)
         val primaryTex = getOrLoadRockPhotoTexture(style.primaryResId)
         val secondaryTex = if (style.wetBaseHeight > 0.01f) getOrLoadRockPhotoTexture(style.secondaryResId) else primaryTex
 
@@ -788,11 +867,6 @@ class ClimbingGLRenderer(
         cliffMesh?.draw()
     }
 
-    /**
-     * Computes guaranteed rock-clearance Z positions across the ENTIRE quickdraw footprint
-     * (hanger plate down past the lower bent-gate carabiner) so quickdraws NEVER sink inside ledges or bulges.
-     * Returns Triple(zAtBolt, hangerPlateZ, lowerBinerCenterZ).
-     */
     private fun envCacheKey(theme: EnvironmentTheme, bx: Float, by: Float): Long {
         val ix = (bx * 100f).toInt().toLong() and 0xFFFFFL
         val iy = (by * 100f).toInt().toLong() and 0xFFFFFL
@@ -809,9 +883,7 @@ class ClimbingGLRenderer(
         quickdrawEnvCache[key]?.let { return it }
 
         val zBolt = wallSurfaceZ(field, theme, bx, by)
-        val result = if (EnvironmentRenderer.isIndoor(theme) || theme == EnvironmentTheme.PLAYGROUND_PYRAMID) {
-            Triple(zBolt, zBolt + 0.024f, zBolt + 0.195f)
-        } else {
+        val result = run {
             var maxNearBolt = zBolt
             var ox = -0.16f
             while (ox <= 0.161f) {
@@ -1131,80 +1203,13 @@ class ClimbingGLRenderer(
         }
     }
 
-    private fun renderIndoorColoredHolds(
-        su: SolidUniforms,
-        field: RockSurfaceField,
-        snap: PhysicsSnapshot,
-        activeId: String?
-    ) {
-        val maxY = field.worldHeight - 0.25f
-        for (route in IndoorRoutes.allRoutes) {
-            val isActive = (activeId == null) || (route.id == activeId)
-            val dim = if (isActive) 1.0f else 0.48f
-            val r = (if (isActive) route.r else route.r * dim + 0.18f).coerceIn(0f, 1f)
-            val g = (if (isActive) route.g else route.g * dim + 0.18f).coerceIn(0f, 1f)
-            val b = (if (isActive) route.b else route.b * dim + 0.18f).coerceIn(0f, 1f)
-            for (hold in route.holds) {
-                if (hold.y > maxY) continue
-                val wz = wallSurfaceZ(field, snap.environmentTheme, hold.x, hold.y)
-                val sx = hold.width * 0.44f
-                val sy = hold.height * 0.44f
-                val sz = when (hold.type) {
-                    HoldType.JUG -> 0.115f
-                    HoldType.LEDGE -> 0.088f
-                    HoldType.PINCH -> 0.098f
-                    HoldType.SLOPER -> 0.096f
-                    HoldType.OVERHANG_HOLD -> 0.090f
-                    HoldType.CRIMP -> 0.056f
-                    HoldType.FOOTHOLD -> 0.048f
-                }
-                val mesh = when (hold.type) {
-                    HoldType.JUG -> jugMesh
-                    HoldType.LEDGE -> ledgeMesh
-                    HoldType.PINCH -> pinchMesh
-                    HoldType.CRIMP -> crimpMesh
-                    HoldType.SLOPER -> sloperMesh
-                    HoldType.FOOTHOLD -> footholdMesh
-                    HoldType.OVERHANG_HOLD -> sidepullMesh
-                } ?: continue
 
-                // Subtle tight dark contact AO shadow rim tucked behind the hold (NO ugly white sticker halos!)
-                su.bindNoTex()
-                drawEllipsoid(
-                    su,
-                    Vec3(hold.x, hold.y - 0.012f, wz + 0.004f),
-                    sx * 1.05f,
-                    sy * 1.05f,
-                    0.012f,
-                    0.08f,
-                    0.09f,
-                    0.11f,
-                    0.96f
-                )
-
-                // Draw real sculpted 3D hold with grainy polyurethane texture & chalk dust
-                su.bindWorldTex(textures.holdResin, 2.8f, 0.58f)
-                Matrix.setIdentityM(modelMatrix, 0)
-                Matrix.translateM(modelMatrix, 0, hold.x, hold.y, wz + 0.006f)
-                if (hold.rotationDeg != 0f) {
-                    Matrix.rotateM(modelMatrix, 0, hold.rotationDeg, 0f, 0f, 1f)
-                }
-                Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
-                val roughness = if (hold.type == HoldType.SLOPER) 0.48f else 0.72f
-                drawSolidMesh(su, mesh, r, g, b, roughness)
-
-                // Subtle metallic recessed hex-bolt socket inside the hold center
-                su.bindNoTex()
-                drawSphere(su, Vec3(hold.x, hold.y, wz + sz * 0.72f), 0.013f, 0.24f, 0.26f, 0.29f, 0.22f)
-            }
-        }
-        su.bindNoTex()
-    }
 
     private fun renderDynamicRope(su: SolidUniforms, field: RockSurfaceField, snap: PhysicsSnapshot) {
         val coreSag = (1f - snap.coreTension) * 0.18f
-        val hangSwing = if (snap.isHangingFromRope || snap.phase == ClimbPhase.FALLING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE) {
-            snap.wallSwingOffset
+        val isLowering = snap.phase == ClimbPhase.LOWERING
+        val hangSwing = if (isLowering || snap.isHangingFromRope || snap.phase == ClimbPhase.FALLING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE) {
+            if (isLowering) snap.wallSwingOffset + 0.14f else snap.wallSwingOffset
         } else 0f
         val pelvisEnvZ = maxOf(
             wallSurfaceZ(field, snap.environmentTheme, snap.pelvis.x, snap.pelvis.y),
@@ -1221,10 +1226,10 @@ class ClimbingGLRenderer(
         val gCol = if (taut) 0.54f else 0.38f
         val bCol = if (taut) 0.22f else 0.16f
 
-        val ropeTex = if (EnvironmentRenderer.isIndoor(snap.environmentTheme)) textures.ropeIndoor else textures.ropeOutdoor
+        val ropeTex = textures.ropeOutdoor
         su.bindUvTex(ropeTex, 2.2f, 0.85f)
 
-        if (snap.isTopRope) {
+        if (snap.isTopRope || isLowering) {
             // Top-Rope: seamless continuous braided strand up through top pulley and back down to belay side
             val anchor = snap.route.bolts.firstOrNull { it.isAnchor } ?: snap.route.bolts.lastOrNull()
             if (anchor != null) {
@@ -1515,32 +1520,21 @@ class ClimbingGLRenderer(
         val wearsHarness = stage?.wearsHarness ?: snap.hasRope
         val isSwimwear = stage?.isSwimwear ?: false
 
-        // Level 2 Cove celebration:
-        val jumpT = snap.jumpAnimationProgress
-        val isCheeringOrJumping = snap.environmentTheme == EnvironmentTheme.MEDITERRANEAN_COVE && jumpT > 0f
-        val leapU = if (isCheeringOrJumping) ((jumpT - 0.38f) / 0.47f).coerceIn(0f, 1f) else 0f
-        val plungeU = if (isCheeringOrJumping) ((jumpT - 0.85f) / 0.15f).coerceIn(0f, 1f) else 0f
-        val cheerBounce = if (isCheeringOrJumping && jumpT < 0.38f) kotlin.math.abs(sin(jumpT * 28f)) * 0.12f else 0f
-        val jumpArcY = when {
-            !isCheeringOrJumping -> 0f
-            jumpT < 0.38f -> cheerBounce
-            else -> sin(leapU * PI.toFloat()) * 1.12f - leapU * leapU * 2.95f - plungeU * 0.75f
-        }
-        val jumpArcZ = when {
-            !isCheeringOrJumping -> 0f
-            jumpT < 0.38f -> 0.28f
-            else -> 0.28f + leapU * 2.55f + plungeU * 0.22f
-        }
+        val isLowering = snap.phase == ClimbPhase.LOWERING
+        val jumpArcY = 0f
+        val jumpArcZ = if (isLowering) 0.18f else 0f
+        val jumpT = 0f
+        val isCheeringOrJumping = false
 
         fun wallZ(x: Float, y: Float): Float = wallSurfaceZ(field, snap.environmentTheme, x, y)
         fun safeWallZ(x: Float, y: Float, clearance: Float): Float = wallZ(x, y) + clearance
 
-        val basePelvisX = if (isCheeringOrJumping) 10.12f else snap.pelvis.x
-        val basePelvisY = if (isCheeringOrJumping) 3.82f else snap.pelvis.y
-        val baseChestX = if (isCheeringOrJumping) 10.12f else snap.chest.x
-        val baseChestY = if (isCheeringOrJumping) (3.82f + 0.50f * hs) else snap.chest.y
+        val basePelvisX = snap.pelvis.x
+        val basePelvisY = snap.pelvis.y
+        val baseChestX = snap.chest.x
+        val baseChestY = snap.chest.y
 
-        val hangSwing = if (snap.isHangingFromRope || snap.phase == ClimbPhase.FALLING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE) {
+        val hangSwing = if (isLowering || snap.isHangingFromRope || snap.phase == ClimbPhase.FALLING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE) {
             snap.wallSwingOffset
         } else 0f
         val feetOnGround = snap.limbs.values.count { !it.type.isHand && it.attachedHoldId == "ground" }
@@ -1699,9 +1693,9 @@ class ClimbingGLRenderer(
             // Weld every limb socket rigidly onto the exact rendered torso shoulder/hip mesh —
             // eliminates detached limbs during fast falls, rope catches, and swings!
             val rawAnchor = if (type.isHand) {
-                chest3 - spineDir * (0.020f * hs) + torsoRight * (sideSign * 0.165f * hs)
+                chest3 - spineDir * (0.020f * hs) + torsoRight * (sideSign * 0.165f * hs * pal.shoulderWidthFactor)
             } else {
-                pelvis3 - spineDir * (0.042f * hs) + torsoRight * (sideSign * 0.100f * hs)
+                pelvis3 - spineDir * (0.042f * hs) + torsoRight * (sideSign * 0.100f * hs * pal.hipWidthFactor)
             }
 
             val tipX = ls.position.x + shakeOffX
@@ -1858,119 +1852,101 @@ class ClimbingGLRenderer(
 
         fun drawSingleLimb(type: LimbType, anchor3: Vec3, joint3: Vec3, tip3: Vec3) {
             val ls = snap.limbs[type] ?: return
+            val isTankTop = pal.topStyle == TopStyle.RIBBED_TANK
+            val isYellowKneePants = pal.pantsStyle == PantsStyle.YELLOW_KNEE_PATCHES
+            val isLeggings = pal.pantsStyle == PantsStyle.LEGGINGS
+            val topTex = if (isTankTop) texRibbedFabricId else texClothingId
+            val v1 = (joint3 - anchor3).normalized()
+            val v2 = (tip3 - joint3).normalized()
+            val bendFold = ((1f - v1.dot(v2)) * 0.65f).coerceIn(0f, 1f)
             if (type.isHand) {
                 if (uArm != null && fArm != null) {
-                    val sleeveEnd = anchor3 + (joint3 - anchor3) * (if (isProStage) 0.94f else 0.48f)
-                    if (!isSwimwear) {
-                        su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawTaperedSegment(su, uArm, anchor3, sleeveEnd, sleeveR, sleeveG, sleeveB, 0.86f, upperArmBulk * 1.14f)
-                        if (isProStage) su.bindWorldTex(texClothingId, 4.6f, 0.72f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, uArm, sleeveEnd, joint3, if (isProStage) sleeveR else skinR, if (isProStage) sleeveG else skinG, if (isProStage) sleeveB else skinB, 0.80f, upperArmBulk)
-                    } else {
-                        su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, uArm, anchor3, joint3, skinR, skinG, skinB, 0.78f, upperArmBulk)
-                    }
-                    // Rounded deltoid cap blending arm straight into shoulder girdle
                     val jCap = charMeshes.jointCap ?: sphereMesh
                     val elbowBulk = (upperArmBulk + forearmBulk) * 0.5f
+                    if (isTankTop) {
+                        // Johnny: bare athletic tanned shoulders & sculpted upper arms!
+                        su.setMaterialMode(1f, 0f)
+                        su.bindWorldTex(texSkinId, 5.5f, 0.42f)
+                        drawTaperedSegment(su, uArm, anchor3, joint3, skinR, skinG, skinB, 0.68f, upperArmBulk)
+                        if (jCap != null) {
+                            drawCharMesh(jCap, anchor3, 0.068f * upperArmBulk, 0.068f * upperArmBulk, 0.068f * upperArmBulk, 0f, skinR, skinG, skinB, 0.68f)
+                        }
+                    } else {
+                        val sleeveEnd = anchor3 + (joint3 - anchor3) * 0.46f
+                        su.setMaterialMode(2f, bendFold * 0.7f)
+                        su.bindWorldTex(topTex, 5.2f, 0.68f)
+                        drawTaperedSegment(su, uArm, anchor3, sleeveEnd, sleeveR, sleeveG, sleeveB, 0.84f, upperArmBulk * 1.14f)
+                        if (jCap != null) {
+                            drawCharMesh(jCap, anchor3, 0.070f * torsoBulk, 0.070f * torsoBulk, 0.070f * torsoBulk, 0f, sleeveR, sleeveG, sleeveB, 0.84f)
+                        }
+                        su.setMaterialMode(1f, 0f)
+                        su.bindWorldTex(texSkinId, 5.5f, 0.42f)
+                        drawTaperedSegment(su, uArm, sleeveEnd, joint3, skinR, skinG, skinB, 0.68f, upperArmBulk)
+                    }
+                    su.setMaterialMode(1f, 0f)
+                    su.bindWorldTex(texSkinId, 5.5f, 0.42f)
                     if (jCap != null) {
-                        if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawCharMesh(jCap, anchor3, 0.070f * torsoBulk, 0.070f * torsoBulk, 0.070f * torsoBulk, 0f, if (isSwimwear) skinR else sleeveR, if (isSwimwear) skinG else sleeveG, if (isSwimwear) skinB else sleeveB, 0.84f)
-                        // Oversized seamless elbow joint cap closing ALL bend wedges!
-                        if (isProStage) su.bindWorldTex(texClothingId, 4.6f, 0.65f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawCharMesh(jCap, joint3, 0.056f * elbowBulk, 0.056f * elbowBulk, 0.056f * elbowBulk, 0f, if (isProStage) 0.28f else skinR, if (isProStage) 0.24f else skinG, if (isProStage) 0.22f else skinB, 0.82f)
-                        // Seamless wrist cap joining forearm into palm
-                        su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawCharMesh(jCap, tip3, 0.038f * forearmBulk, 0.038f * forearmBulk, 0.038f * forearmBulk, 0f, skinR, skinG, skinB, 0.78f)
+                        drawCharMesh(jCap, joint3, 0.056f * elbowBulk, 0.056f * elbowBulk, 0.056f * elbowBulk, 0f, skinR, skinG, skinB, 0.68f)
+                        drawCharMesh(jCap, tip3, 0.038f * forearmBulk, 0.038f * forearmBulk, 0.038f * forearmBulk, 0f, skinR, skinG, skinB, 0.66f)
                     } else {
-                        if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawSphere(su, anchor3, 0.068f * torsoBulk, if (isSwimwear) skinR else sleeveR, if (isSwimwear) skinG else sleeveG, if (isSwimwear) skinB else sleeveB, 0.86f)
-                        if (isProStage) su.bindWorldTex(texClothingId, 4.6f, 0.65f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawSphere(su, joint3, 0.056f * elbowBulk, if (isProStage) 0.28f else skinR, if (isProStage) 0.24f else skinG, if (isProStage) 0.22f else skinB, 0.86f)
+                        drawSphere(su, joint3, 0.056f * elbowBulk, skinR, skinG, skinB, 0.68f)
                     }
-                    if (isProStage) {
-                        su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        val patchEnd = joint3 + (tip3 - joint3) * 0.26f
-                        val cuffStart = joint3 + (tip3 - joint3) * 0.78f
-                        drawTaperedSegment(su, fArm, joint3, patchEnd, 0.30f, 0.25f, 0.22f, 0.90f, forearmBulk * 1.06f)
-                        drawTaperedSegment(su, fArm, patchEnd, cuffStart, torsoR, torsoG, torsoB, 0.86f, forearmBulk * 1.04f)
-                        drawTaperedSegment(su, fArm, cuffStart, tip3, 0.16f, 0.18f, 0.21f, 0.86f, forearmBulk * 0.98f)
-                    } else {
-                        su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, fArm, joint3, tip3, skinR, skinG, skinB, 0.78f, forearmBulk)
-                    }
+                    drawTaperedSegment(su, fArm, joint3, tip3, skinR, skinG, skinB, 0.66f, forearmBulk)
                 }
 
                 val hr: Float; val hg: Float; val hb: Float
                 when {
                     ls.isShaking || ls.hasShakeBoost -> { hr = 0.94f; hg = 0.76f; hb = 0.34f }
                     ls.isLowStamina -> { hr = 0.86f; hg = 0.34f; hb = 0.28f }
-                    else -> { hr = skinR * 1.04f; hg = skinG * 1.04f; hb = skinB * 1.06f }
+                    else -> { hr = skinR * 1.03f; hg = skinG * 1.03f; hb = skinB * 1.04f }
                 }
-                su.bindWorldTex(texSkinId, 5.5f, 0.58f)
+                su.setMaterialMode(1f, 0f)
+                su.bindWorldTex(texSkinId, 5.5f, 0.40f)
                 LowPolyCharacterRenderer.drawHand(
                     meshes = charMeshes, handPos = tip3, pelvisBulk = pelvisBulk, forwardSignZ = -1f,
                     r = hr, g = hg, b = hb, drawMesh = drawCharMesh, drawBox = drawCharBox,
                     isLeft = type.isLeft, holdingRope = (type == clippingLimb)
                 )
             } else {
-                val thighColR = if (isSwimwear) skinR else bottomR
-                val thighColG = if (isSwimwear) skinG else bottomG
-                val thighColB = if (isSwimwear) skinB else bottomB
+                val thighColR = bottomR
+                val thighColG = bottomG
+                val thighColB = bottomB
+                val pantRough = if (isLeggings) 0.56f else 0.86f
                 val jCap = charMeshes.jointCap ?: sphereMesh
                 val kneeBulk = (thighBulk + calfBulk) * 0.5f
-                // Rounded hip/glute socket sphere blending thigh seamlessly into pelvisGlutes!
-                if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
+                su.setMaterialMode(2f, bendFold)
+                su.bindWorldTex(texClothingId, 5.2f, 0.68f)
                 if (jCap != null) {
-                    drawCharMesh(jCap, anchor3, 0.088f * thighBulk * 0.94f, 0.088f * thighBulk * 0.94f, 0.088f * thighBulk * 0.94f, 0f, thighColR, thighColG, thighColB, 0.88f)
+                    drawCharMesh(jCap, anchor3, 0.088f * thighBulk * 0.94f, 0.088f * thighBulk * 0.94f, 0.088f * thighBulk * 0.94f, 0f, thighColR, thighColG, thighColB, pantRough)
                 } else {
-                    drawSphere(su, anchor3, 0.088f * thighBulk * 0.94f, thighColR, thighColG, thighColB, 0.90f)
+                    drawSphere(su, anchor3, 0.088f * thighBulk * 0.94f, thighColR, thighColG, thighColB, pantRough)
                 }
                 if (thighM != null && calfM != null) {
-                    val thighStart = if (pal.wearsHarness) {
-                        val loopEnd = anchor3 + (joint3 - anchor3) * 0.22f
-                        su.bindWorldTex(texClothingId, 5.2f, 0.65f)
-                        drawTaperedSegment(su, thighM, anchor3, loopEnd, 0.12f, 0.15f, 0.19f, 0.88f, thighBulk * 1.13f)
-                        loopEnd
-                    } else anchor3
-                    if (!pal.hasLongPants && !isSwimwear) {
-                        val shortsEnd = anchor3 + (joint3 - anchor3) * 0.72f
-                        su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawTaperedSegment(su, thighM, thighStart, shortsEnd, thighColR, thighColG, thighColB, 0.90f, thighBulk * 1.10f)
-                        su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, thighM, shortsEnd, joint3, skinR, skinG, skinB, 0.80f, thighBulk * 0.94f)
-                    } else {
-                        if (isSwimwear) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        drawTaperedSegment(su, thighM, thighStart, joint3, thighColR, thighColG, thighColB, 0.90f, thighBulk * 1.06f)
-                    }
-                    // Large seamless knee joint cap closing ALL thigh-to-calf wedges at any bend angle!
-                    val kneeIsSkin = !pal.hasLongPants || isSwimwear
-                    val kneeColR = if (kneeIsSkin) skinR else thighColR
-                    val kneeColG = if (kneeIsSkin) skinG else thighColG
-                    val kneeColB = if (kneeIsSkin) skinB else thighColB
-                    val kneeRad = if (kneeIsSkin) 0.068f * kneeBulk else 0.075f * kneeBulk
-                    if (kneeIsSkin) su.bindWorldTex(texSkinId, 5.5f, 0.58f) else su.bindWorldTex(texClothingId, 4.6f, 0.72f)
+                    val loopEnd = anchor3 + (joint3 - anchor3) * 0.22f
+                    su.setMaterialMode(2f, 0.1f)
+                    drawTaperedSegment(su, thighM, anchor3, loopEnd, pal.harnessR, pal.harnessG, pal.harnessB, 0.78f, thighBulk * 1.13f)
+                    su.setMaterialMode(2f, bendFold)
+                    drawTaperedSegment(su, thighM, loopEnd, joint3, thighColR, thighColG, thighColB, pantRough, thighBulk * (if (isLeggings) 1.02f else 1.08f))
+
+                    // Gary's black abrasion knee reinforcement patches on yellow pants!
+                    val kneeR = if (isYellowKneePants) 0.11f else thighColR
+                    val kneeG = if (isYellowKneePants) 0.11f else thighColG
+                    val kneeB = if (isYellowKneePants) 0.13f else thighColB
+                    val kneeRad = 0.075f * kneeBulk
                     if (jCap != null) {
-                        drawCharMesh(jCap, joint3, kneeRad, kneeRad, kneeRad, 0f, kneeColR, kneeColG, kneeColB, 0.86f)
-                        // Seamless ankle cap connecting trouser cuff / shin into boot collar
-                        if (pal.hasLongPants) su.bindWorldTex(texClothingId, 4.6f, 0.72f) else su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawCharMesh(jCap, tip3, 0.052f * calfBulk, 0.052f * calfBulk, 0.052f * calfBulk, 0f, if (pal.hasLongPants) bottomR * 0.84f else skinR, if (pal.hasLongPants) bottomG * 0.84f else skinG, if (pal.hasLongPants) bottomB * 0.84f else skinB, 0.88f)
+                        drawCharMesh(jCap, joint3, kneeRad, kneeRad, kneeRad, 0f, kneeR, kneeG, kneeB, pantRough)
+                        drawCharMesh(jCap, tip3, 0.052f * calfBulk, 0.052f * calfBulk, 0.052f * calfBulk, 0f, bottomR * 0.84f, bottomG * 0.84f, bottomB * 0.84f, pantRough)
                     } else {
-                        drawSphere(su, joint3, kneeRad, kneeColR, kneeColG, kneeColB, 0.88f)
+                        drawSphere(su, joint3, kneeRad, kneeR, kneeG, kneeB, pantRough)
                     }
-                    val calfR = if (pal.hasLongPants) bottomR * 0.92f else skinR
-                    val calfG = if (pal.hasLongPants) bottomG * 0.92f else skinG
-                    val calfB = if (pal.hasLongPants) bottomB * 0.92f else skinB
-                    if (pal.hasLongPants) {
-                        su.bindWorldTex(texClothingId, 4.6f, 0.72f)
-                        val cuffStart = joint3 + (tip3 - joint3) * 0.78f
-                        drawTaperedSegment(su, calfM, joint3, cuffStart, calfR, calfG, calfB, 0.92f, calfBulk * 1.08f)
-                        drawTaperedSegment(su, calfM, cuffStart, tip3, calfR * 0.84f, calfG * 0.84f, calfB * 0.84f, 0.92f, calfBulk * 1.18f)
-                    } else {
-                        su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-                        drawTaperedSegment(su, calfM, joint3, tip3, calfR, calfG, calfB, 0.82f, calfBulk * 0.98f)
-                    }
+                    val calfR = bottomR * 0.92f
+                    val calfG = bottomG * 0.92f
+                    val calfB = bottomB * 0.92f
+                    val cuffStart = joint3 + (tip3 - joint3) * 0.78f
+                    drawTaperedSegment(su, calfM, joint3, cuffStart, calfR, calfG, calfB, pantRough, calfBulk * (if (isLeggings) 1.02f else 1.09f))
+                    drawTaperedSegment(su, calfM, cuffStart, tip3, calfR * 0.84f, calfG * 0.84f, calfB * 0.84f, pantRough, calfBulk * (if (isLeggings) 1.05f else 1.18f))
                 }
+                su.setMaterialMode(0f, 0f)
                 su.bindNoTex()
                 LowPolyCharacterRenderer.drawBoot(
                     meshes = charMeshes, footPos = tip3, pelvisBulk = pelvisBulk, forwardSignZ = -1f,
@@ -1980,19 +1956,28 @@ class ClimbingGLRenderer(
         }
 
         fun drawBodyTorsoAndHead() {
-            // 1. Sculpted Pelvis & Rounded Glutes (buttocks bulge cleanly toward +Z camera!) + Harness
-            su.bindWorldTex(texClothingId, 4.6f, 0.72f)
+            val isTankTop = pal.topStyle == TopStyle.RIBBED_TANK
+            val isLeggings = pal.pantsStyle == PantsStyle.LEGGINGS
+            val topTex = if (isTankTop) texRibbedFabricId else texClothingId
+            val pantRough = if (isLeggings) 0.56f else 0.86f
+            val torsoFold = (kotlin.math.abs(spineTiltZDeg) / 20f).coerceIn(0f, 0.8f)
+
+            // 1. Sculpted Pelvis & Rounded Glutes (character hip width & textile folds)
+            su.setMaterialMode(2f, torsoFold * 0.6f)
+            su.bindWorldTex(texClothingId, 5.2f, 0.68f)
             val gluteMesh = charMeshes.pelvisGlutes
+            val hipScale = coreScaleVal * pelvisBulk * pal.hipWidthFactor
             if (gluteMesh != null) {
                 drawTiltedCharMesh(
                     gluteMesh, pelvis3,
-                    coreScaleVal * pelvisBulk * 0.94f, hs * 1.02f, coreScaleVal * pelvisBulk * 1.00f,
+                    hipScale * 0.94f, hs * 1.02f, hipScale * 0.98f,
                     180f, spineTiltZDeg * 0.45f,
-                    bottomR, bottomG, bottomB, 0.90f
+                    bottomR, bottomG, bottomB, pantRough
                 )
             } else {
-                drawEllipsoid(su, pelvis3, 0.145f * coreScaleVal * pelvisBulk, 0.110f * hs, 0.105f * coreScaleVal * pelvisBulk, bottomR, bottomG, bottomB, 0.90f)
+                drawEllipsoid(su, pelvis3, 0.145f * hipScale, 0.110f * hs, 0.105f * hipScale, bottomR, bottomG, bottomB, pantRough)
             }
+            su.setMaterialMode(0f, 0f)
             su.bindNoTex()
             LowPolyCharacterRenderer.drawHarnessDetails(
                 meshes = charMeshes, pelvis = pelvis3, hs = hs, muscle = muscle, pelvisBulk = pelvisBulk,
@@ -2000,46 +1985,60 @@ class ClimbingGLRenderer(
                 drawMesh = drawCharMesh, drawBox = drawCharBox, drawEllipsoid = drawCharEll, drawCyl = drawCharCyl
             )
 
-            // 2. Sculpted Athletic V-Tapered Torso (photorealistic woven fabric texture!)
-            su.bindWorldTex(texClothingId, 4.6f, 0.72f)
+            // 2. Sculpted Athletic Torso (ribbed Feinripp jersey for Johnny, twill weave for others!)
+            su.setMaterialMode(2f, torsoFold)
+            su.bindWorldTex(topTex, if (isTankTop) 6.5f else 5.2f, if (isTankTop) 0.78f else 0.68f)
             charMeshes.torso?.let { tm ->
-                drawTaperedSegment(su, tm, pelvis3 + spineDir * (0.02f * hs), chest3, torsoR, torsoG, torsoB, 0.86f, torsoBulk)
-            }
-            if (isProStage) {
-                LowPolyCharacterRenderer.drawProJacketDetails(
-                    pelvis = pelvis3, chest = chest3, hs = hs, torsoBulk = torsoBulk, backSignZ = 1f,
-                    drawBox = drawCharBox, drawCyl = drawCharCyl
-                )
+                drawTaperedSegment(su, tm, pelvis3 + spineDir * (0.02f * hs), chest3, torsoR, torsoG, torsoB, 0.84f, torsoBulk)
             }
 
-            // 3. Sculpted Upper-Chest / Trapezius / Rounded Deltoid Shoulder Girdle!
+            // 3. Sculpted Upper-Chest / Shoulder Girdle (Gary broad shoulders, Johnny bare tank shoulders)
             val shGirdle = charMeshes.shoulderGirdle
-            val shR = if (isProStage) sleeveR else torsoR
-            val shG = if (isProStage) sleeveG else torsoG
-            val shB = if (isProStage) sleeveB else torsoB
+            val shScaleX = torsoBulk * 0.98f * pal.shoulderWidthFactor
+            if (isTankTop) {
+                su.setMaterialMode(1f, 0f)
+                su.bindWorldTex(texSkinId, 5.5f, 0.42f)
+            }
+            val shR = if (isTankTop) skinR else torsoR
+            val shG = if (isTankTop) skinG else torsoG
+            val shB = if (isTankTop) skinB else torsoB
+            val shRough = if (isTankTop) 0.68f else 0.84f
             if (shGirdle != null) {
                 drawTiltedCharMesh(
                     shGirdle, chest3 - spineDir * (0.02f * hs),
-                    torsoBulk * 0.98f, hs * 1.02f, torsoBulk * 0.98f,
+                    shScaleX, hs * 1.02f, torsoBulk * 0.98f,
                     180f, spineTiltZDeg,
-                    shR, shG, shB, 0.86f
+                    shR, shG, shB, shRough
                 )
             } else {
-                val lSh3 = chest3 + Vec3(-0.19f * hs, 0f, 0f)
-                val rSh3 = chest3 + Vec3(0.19f * hs, 0f, 0f)
-                drawCylSegment(su, lSh3, rSh3, 0.068f * torsoBulk, shR, shG, shB, 0.86f)
-                drawSphere(su, lSh3, 0.072f * torsoBulk, sleeveR, sleeveG, sleeveB, 0.86f)
-                drawSphere(su, rSh3, 0.072f * torsoBulk, sleeveR, sleeveG, sleeveB, 0.86f)
+                val lSh3 = chest3 + Vec3(-0.19f * hs * pal.shoulderWidthFactor, 0f, 0f)
+                val rSh3 = chest3 + Vec3(0.19f * hs * pal.shoulderWidthFactor, 0f, 0f)
+                drawCylSegment(su, lSh3, rSh3, 0.068f * torsoBulk, shR, shG, shB, shRough)
+                drawSphere(su, lSh3, 0.072f * torsoBulk, shR, shG, shB, shRough)
+                drawSphere(su, rSh3, 0.072f * torsoBulk, shR, shG, shB, shRough)
             }
 
-            // 4. Short Rigid Neck (skin micro-texture) & Cohesive Sculpted Head (helmet, eyes, hair crisp untextured!)
-            su.bindWorldTex(texSkinId, 5.5f, 0.58f)
-            drawCylSegment(su, neckBase3, head3 - spineDir * (0.045f * headMult), 0.046f * pelvisBulk, skinR, skinG, skinB, 0.78f)
-            su.bindNoTex()
+            // 4. Short Rigid Neck & Lifelike Head with Skin SSS + Spring-Damper Hair Physics!
+            su.setMaterialMode(1f, 0f)
+            su.bindWorldTex(texSkinId, 5.5f, 0.40f)
+            drawCylSegment(su, neckBase3, head3 - spineDir * (0.045f * headMult), 0.046f * pelvisBulk, skinR, skinG, skinB, 0.66f)
+            su.setMaterialMode(1f, 0f)
             LowPolyCharacterRenderer.drawDetailedHead(
-                meshes = charMeshes, headPos = head3, headMult = headMult, faceSignZ = -1f, palette = pal,
-                drawMesh = drawCharMesh, drawBox = drawCharBox, drawCyl = drawCharCyl
+                meshes = charMeshes,
+                headPos = head3,
+                headMult = headMult,
+                faceSignZ = -1f,
+                palette = pal,
+                drawMesh = drawCharMesh,
+                drawBox = drawCharBox,
+                drawCyl = drawCharCyl,
+                drawEllipsoid = drawCharEll,
+                hairSwayX = snap.hairSwayX,
+                hairSwayY = snap.hairSwayY,
+                hairBounce = snap.hairBounce,
+                elapsedSec = snap.elapsedMs * 0.001f
             )
+            su.setMaterialMode(0f, 0f)
         }
 
         val rawSolvedLimbs = LimbType.entries.mapNotNull { t -> solveLimb3D(t)?.let { t to it } }
@@ -2140,17 +2139,16 @@ class ClimbingGLRenderer(
         }
     }
 
-    private fun wallSurfaceZ(field: RockSurfaceField, theme: EnvironmentTheme, x: Float, y: Float): Float = when {
-        theme == EnvironmentTheme.PLAYGROUND_PYRAMID -> 0.04f
-        EnvironmentRenderer.isIndoor(theme) -> 0.035f
-        else -> field.surfaceZ(x, y)
-    }
+    private fun wallSurfaceZ(field: RockSurfaceField, theme: EnvironmentTheme, x: Float, y: Float): Float =
+        field.surfaceZ(x, y)
 
-    private fun setSolidGlobals(su: SolidUniforms, alpha: Float) {
+    private fun setSolidGlobals(su: SolidUniforms, alpha: Float, fogColor: Triple<Float, Float, Float>) {
         su.invalidateCache()
         GLES30.glUniform3f(su.uCamPos, lastCamPos.x, lastCamPos.y, lastCamPos.z)
         GLES30.glUniform3f(su.uSunDir, sunDir.x, sunDir.y, sunDir.z)
         GLES30.glUniform1f(su.uAlpha, alpha)
+        GLES30.glUniform3f(su.uFogColor, fogColor.first, fogColor.second, fogColor.third)
+        su.setMaterialMode(0f, 0f)
     }
 
     private fun drawSphere(su: SolidUniforms, pos: Vec3, radius: Float, r: Float, g: Float, b: Float, roughness: Float) {
@@ -2220,13 +2218,6 @@ class ClimbingGLRenderer(
         }
     }
 
-    private data class TriPanel(
-        val mesh: GlMesh,
-        val r: Float,
-        val g: Float,
-        val b: Float
-    )
-
     private val pineTierY = floatArrayOf(0.55f, 1.08f, 1.56f)
     private val pineTierRad = floatArrayOf(0.76f, 0.60f, 0.42f)
     private val pineTierR = floatArrayOf(0.72f, 0.80f, 0.90f)
@@ -2235,10 +2226,8 @@ class ClimbingGLRenderer(
 
     private fun drawPineTree(su: SolidUniforms, pos: Vec3, scale: Float) {
         val cm = coneMesh ?: return
-        // Textured bark trunk
         su.bindWorldTex(textures.woodGrain, 1.4f, 0.68f)
         drawCylSegment(su, pos, pos + Vec3(0f, 0.65f * scale, 0f), 0.10f * scale, 0.46f, 0.30f, 0.18f, 0.95f)
-        // 3 stacked photorealistic spruce/pine needle tiers (zero allocations!)
         val fTex = if (texPlantsId != 0) texPlantsId else textures.parkGrass
         su.bindWorldTex(fTex, 0.78f, 0.86f)
         for (i in pineTierY.indices) {
@@ -2254,85 +2243,6 @@ class ClimbingGLRenderer(
         drawEllipsoid(su, pos + Vec3(-0.56f * scale, -0.06f * scale, 0.05f), 0.58f * scale, 0.34f * scale, 0.38f * scale, 0.94f, 0.96f, 0.98f, 1.0f)
         drawEllipsoid(su, pos + Vec3(0.58f * scale, -0.04f * scale, -0.04f), 0.62f * scale, 0.36f * scale, 0.38f * scale, 0.95f, 0.97f, 0.99f, 1.0f)
         drawEllipsoid(su, pos + Vec3(0.12f * scale, 0.24f * scale, 0.02f), 0.52f * scale, 0.32f * scale, 0.34f * scale, 0.98f, 0.99f, 1.00f, 1.0f)
-    }
-
-    private fun ensureTriangulatedWall(w: Float, h: Float, isLeadArena: Boolean) {
-        val key = "${w.toInt()}_${h.toInt()}_${if (isLeadArena) 1 else 0}"
-        if (key == triWallDimsKey && triWallMeshes.isNotEmpty()) return
-        triWallMeshes.forEach { it.mesh.release() }
-        triWallDimsKey = key
-
-        val palette = if (isLeadArena) {
-            listOf(
-                Triple(0.24f, 0.28f, 0.35f),
-                Triple(0.32f, 0.34f, 0.38f),
-                Triple(0.20f, 0.26f, 0.34f),
-                Triple(0.42f, 0.38f, 0.32f),
-                Triple(0.28f, 0.32f, 0.30f)
-            )
-        } else {
-            // Warm taupe, pale sand, olive-grey, slate-blue & dark steel-blue matching reference top-left!
-            listOf(
-                Triple(0.70f, 0.62f, 0.50f),
-                Triple(0.56f, 0.50f, 0.42f),
-                Triple(0.46f, 0.49f, 0.42f),
-                Triple(0.32f, 0.42f, 0.52f),
-                Triple(0.24f, 0.34f, 0.46f)
-            )
-        }
-
-        val cols = 4
-        val rows = 4
-        val dx = w / cols
-        val dy = h / rows
-        val built = mutableListOf<TriPanel>()
-        var idx = 0
-        for (ry in 0 until rows) {
-            for (cx in 0 until cols) {
-                fun jittered(ix: Int, iy: Int): Vec3 {
-                    val isEdgeX = ix == 0 || ix == cols
-                    val isEdgeY = iy == 0 || iy == rows
-                    val jx = if (isEdgeX) 0f else sin((ix * 13 + iy * 7).toFloat()) * dx * 0.16f
-                    val jy = if (isEdgeY) 0f else cos((ix * 5 + iy * 17).toFloat()) * dy * 0.14f
-                    val jz = if (isEdgeX || isEdgeY) 0.02f else 0.02f + kotlin.math.abs(sin((ix * 3 + iy * 11).toFloat())) * 0.025f
-                    return Vec3(ix * dx + jx, iy * dy + jy, jz)
-                }
-                val bl = jittered(cx, ry)
-                val br = jittered(cx + 1, ry)
-                val tl = jittered(cx, ry + 1)
-                val tr = jittered(cx + 1, ry + 1)
-                val flip = ((cx + ry) and 1) == 0
-                val c1 = palette[(idx++) % palette.size]
-                val c2 = palette[(idx++) % palette.size]
-                if (flip) {
-                    built += TriPanel(GlMesh(MeshBuilders.buildTriangle(bl, br, tr)), c1.first, c1.second, c1.third)
-                    built += TriPanel(GlMesh(MeshBuilders.buildTriangle(bl, tr, tl)), c2.first, c2.second, c2.third)
-                } else {
-                    built += TriPanel(GlMesh(MeshBuilders.buildTriangle(bl, br, tl)), c1.first, c1.second, c1.third)
-                    built += TriPanel(GlMesh(MeshBuilders.buildTriangle(br, tr, tl)), c2.first, c2.second, c2.third)
-                }
-            }
-        }
-        triWallMeshes = built
-    }
-
-    private fun drawTriangulatedIndoorWall(su: SolidUniforms, w: Float, h: Float, isLeadArena: Boolean) {
-        ensureTriangulatedWall(w, h, isLeadArena)
-        // Recessed dark seam plane behind panels so crisp panel gaps show between triangles
-        su.bindNoTex()
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, w * 0.5f, h * 0.5f, -0.02f)
-        Matrix.scaleM(modelMatrix, 0, w + 0.1f, h + 0.1f, 0.04f)
-        drawSolidMesh(su, boxMesh!!, 0.10f, 0.11f, 0.13f, 0.98f)
-
-        // Mix Bild 2 perforated M10 T-nut plywood panels & matte unperforated friction panels!
-        Matrix.setIdentityM(modelMatrix, 0)
-        triWallMeshes.forEachIndexed { i, p ->
-            val texId = if ((i % 3) != 0) textures.plywoodTnut else textures.plywoodPlain
-            su.bindWorldTex(texId, 0.72f, 0.72f)
-            drawSolidMesh(su, p.mesh, p.r, p.g, p.b, 0.90f)
-        }
-        su.bindNoTex()
     }
 
     private fun drawSolidMesh(su: SolidUniforms, mesh: GlMesh, r: Float, g: Float, b: Float, roughness: Float) {
@@ -2363,6 +2273,15 @@ class ClimbingGLRenderer(
         if (bmp != null) {
             GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            // Apply anisotropic filtering when supported for razor-sharp oblique rock angles
+            val exts = GLES30.glGetString(GLES30.GL_EXTENSIONS) ?: ""
+            if (exts.contains("GL_EXT_texture_filter_anisotropic")) {
+                val maxAniso = FloatArray(1)
+                GLES30.glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT */, maxAniso, 0)
+                if (maxAniso[0] >= 2f) {
+                    GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, maxAniso[0].coerceAtMost(8f))
+                }
+            }
             bmp.recycle()
         }
         rockPhotoTexIds[resId] = texId

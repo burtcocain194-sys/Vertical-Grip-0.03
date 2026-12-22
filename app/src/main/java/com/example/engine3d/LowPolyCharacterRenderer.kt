@@ -1,7 +1,12 @@
 package com.example.engine3d
 
 import com.example.model.CharacterAppearance
+import com.example.model.GlassesStyle
+import com.example.model.HairStyle
 import com.example.model.LifeStage
+import com.example.model.PantsStyle
+import com.example.model.TopStyle
+import kotlin.math.sin
 
 /**
  * Shared GL mesh bundle holding the cohesive sculpted character kit for any renderer.
@@ -81,19 +86,13 @@ internal class CharacterMeshSet {
 }
 
 /**
- * Shared sculpted faceted character renderer matching the 4-stage progression reference
- * (Screenshot_20261220-153044) across ALL scenes (ClimbingGLRenderer, BelayFpvGLRenderer, SlacklineGLRenderer):
- * - Single-piece continuous lofted head (jawline, chin taper, cheeks, nose wedge, ears) + crisp face marks
- * - Cohesive sculpted hair cap with layered bangs, sideburns & crown tufts
- * - Optional sculpted jaw-hugging beard + mustache
- * - Molded slate-charcoal helmet (dome, visor bill, rear lip, top ridge, headlamp clip, chin straps)
- * - Athletic V-tapered torso + muscular mid-belly limb segments
- * - Distinct life-stage outfits:
- *   - CHILD_6: green tee, dark shorts, chunky laced boots
- *   - CHILD_10: blue tee, dark shorts, waist belt with brass buckle, chunky boots
- *   - TEEN_16: red tee, cuffed dark trousers, full harness + curved yellow gear loops + chalk bag + beard
- *   - ADULT_PRO: orange/charcoal alpine jacket (dark shoulders, elbow patches, wrist cuffs, high collar,
- *     black chest/shoulder straps & compact pack), cuffed dark trousers, helmet, full harness + yellow gear loops
+ * Lifelike character renderer for Julia, Sunny, Johnny & Gary:
+ * - Sculpted human faces with sclera, colored iris, pupil, eyelid line, shaped nose, lips & warm cheeks
+ * - Character-specific traits: Sunny's freckles & large thin glasses; Johnny's sunglasses & tan skin;
+ *   Gary's subtle Neanderthal-like brow ridge, dark-blonde goatee, thin glasses & broad shoulders
+ * - Spring-damper dynamic hair physics for Julia's curly brown locks, Sunny's long blonde chain,
+ *   and Gary's man bun + loose nape/temple strands
+ * - Exact outfits, harnesses, and Gary's blue shoes with white emblem, black sole & neon-orange heel loop
  */
 internal object LowPolyCharacterRenderer {
 
@@ -104,6 +103,9 @@ internal object LowPolyCharacterRenderer {
         val sleeveR: Float, val sleeveG: Float, val sleeveB: Float,
         val pantR: Float, val pantG: Float, val pantB: Float,
         val shoeR: Float, val shoeG: Float, val shoeB: Float,
+        val harnessR: Float, val harnessG: Float, val harnessB: Float,
+        val harnessAccentR: Float, val harnessAccentG: Float, val harnessAccentB: Float,
+        val irisR: Float, val irisG: Float, val irisB: Float,
         val isProStage: Boolean,
         val isChildStage: Boolean,
         val hasLongPants: Boolean,
@@ -111,104 +113,87 @@ internal object LowPolyCharacterRenderer {
         val isSwimwear: Boolean,
         val wearsHarness: Boolean,
         val wearsHelmet: Boolean,
-        val hasBeard: Boolean
+        val hasBeard: Boolean,
+        val hasFreckles: Boolean,
+        val hasBrowRidge: Boolean,
+        val hairStyle: HairStyle,
+        val glassesStyle: GlassesStyle,
+        val topStyle: TopStyle,
+        val pantsStyle: PantsStyle,
+        val shoeHasWhiteEmblem: Boolean,
+        val shoeHasNeonOrangeLoop: Boolean,
+        val shoulderWidthFactor: Float,
+        val hipWidthFactor: Float
     )
-
-    private val beardedIds = setOf("profi", "kraft_typ", "jonas", "lukas", "felix", "ben", "max", "leo")
 
     fun resolvePalette(
         characterId: String?,
         appearance: CharacterAppearance?,
         stage: LifeStage?,
-        fallbackHasHarness: Boolean = false
+        fallbackHasHarness: Boolean = true
     ): OutfitPalette {
-        val skinR = appearance?.skinR ?: 0.85f
-        val skinG = appearance?.skinG ?: 0.68f
-        val skinB = appearance?.skinB ?: 0.53f
-        val hairR = appearance?.hairR ?: 0.20f
-        val hairG = appearance?.hairG ?: 0.14f
-        val hairB = appearance?.hairB ?: 0.10f
-        val baseShirtR = appearance?.shirtR ?: 0.78f
-        val baseShirtG = appearance?.shirtG ?: 0.22f
-        val baseShirtB = appearance?.shirtB ?: 0.20f
-        val isSwimwear = stage?.isSwimwear ?: false
-        val wearsHelmet = stage?.wearsHelmet ?: false
-        // Always equip classic climbing harness with gear loops & chalk bag outside swimwear
-        val wearsHarness = if (isSwimwear) false else true
-        // Never use the boxy dark-navy/orange hazmat pro jacket: always use classic sport-climbing apparel!
-        val isProStage = false
-        val isChildStage = stage == LifeStage.CHILD_6 || stage == LifeStage.CHILD_10
-        val hasLongPants = !isSwimwear
-        val hasWaistBelt = !isSwimwear
-
-        val shirtR: Float; val shirtG: Float; val shirtB: Float
-        val pantR: Float; val pantG: Float; val pantB: Float
-        when (stage) {
-            LifeStage.CHILD_6 -> {
-                shirtR = 0.24f; shirtG = 0.62f; shirtB = 0.34f // Alpine green climbing tee
-                pantR = 0.46f; pantG = 0.42f; pantB = 0.34f  // Warm khaki boulder pants
-            }
-            LifeStage.CHILD_10 -> {
-                shirtR = 0.16f; shirtG = 0.50f; shirtB = 0.78f // Sky-blue climbing tee
-                pantR = 0.44f; pantG = 0.41f; pantB = 0.34f  // Sand-stone climbing pants
-            }
-            LifeStage.TEEN_16 -> {
-                shirtR = 0.80f; shirtG = 0.27f; shirtB = 0.22f // Boulder coral-red tee
-                pantR = 0.38f; pantG = 0.41f; pantB = 0.34f  // Olive climbing trousers
-            }
-            LifeStage.ADULT_PRO -> {
-                shirtR = 0.16f; shirtG = 0.56f; shirtB = 0.58f // Alpine teal sport-climbing tee
-                pantR = 0.44f; pantG = 0.40f; pantB = 0.32f  // Classic khaki-ochre boulder pants
-            }
-            null -> {
-                shirtR = if (baseShirtR + baseShirtG + baseShirtB > 0.35f) baseShirtR else 0.16f
-                shirtG = if (baseShirtR + baseShirtG + baseShirtB > 0.35f) baseShirtG else 0.56f
-                shirtB = if (baseShirtR + baseShirtG + baseShirtB > 0.35f) baseShirtB else 0.58f
-                pantR = 0.43f; pantG = 0.40f; pantB = 0.33f  // Classic earthy boulder pants
-            }
-        }
-
-        val torsoR = if (isSwimwear) skinR else shirtR
-        val torsoG = if (isSwimwear) skinG else shirtG
-        val torsoB = if (isSwimwear) skinB else shirtB
-        val sleeveR = torsoR
-        val sleeveG = torsoG
-        val sleeveB = torsoB
-        val bottomR = if (isSwimwear) shirtR else pantR
-        val bottomG = if (isSwimwear) shirtG else pantG
-        val bottomB = if (isSwimwear) shirtB else pantB
-
-        // Bright downturn sport-climbing shoes with dark sticky rubber sole
-        val shoeR = if (isSwimwear) skinR else 0.86f
-        val shoeG = if (isSwimwear) skinG else 0.32f
-        val shoeB = if (isSwimwear) skinB else 0.18f
-
-        val adultAge = stage == LifeStage.TEEN_16 || stage == LifeStage.ADULT_PRO
-        val idLower = characterId?.lowercase().orEmpty()
-        val hasBeard = adultAge && (beardedIds.any { idLower.contains(it) })
+        val a = appearance
+        val skinR = a?.skinR ?: 0.85f
+        val skinG = a?.skinG ?: 0.68f
+        val skinB = a?.skinB ?: 0.54f
+        val hairR = a?.hairR ?: 0.25f
+        val hairG = a?.hairG ?: 0.17f
+        val hairB = a?.hairB ?: 0.11f
+        val shirtR = a?.shirtR ?: 0.48f
+        val shirtG = a?.shirtG ?: 0.11f
+        val shirtB = a?.shirtB ?: 0.18f
+        val pantR = a?.pantsR ?: 0.22f
+        val pantG = a?.pantsG ?: 0.24f
+        val pantB = a?.pantsB ?: 0.28f
+        val shoeR = a?.shoeR ?: 0.18f
+        val shoeG = a?.shoeG ?: 0.42f
+        val shoeB = a?.shoeB ?: 0.78f
+        val topStyle = a?.topStyle ?: TopStyle.TSHIRT
+        // Tank top exposes shoulders/arms as skin
+        val sleeveR = if (topStyle == TopStyle.RIBBED_TANK) skinR else shirtR
+        val sleeveG = if (topStyle == TopStyle.RIBBED_TANK) skinG else shirtG
+        val sleeveB = if (topStyle == TopStyle.RIBBED_TANK) skinB else shirtB
 
         return OutfitPalette(
             skinR = skinR, skinG = skinG, skinB = skinB,
             hairR = hairR, hairG = hairG, hairB = hairB,
-            shirtR = torsoR, shirtG = torsoG, shirtB = torsoB,
+            shirtR = shirtR, shirtG = shirtG, shirtB = shirtB,
             sleeveR = sleeveR, sleeveG = sleeveG, sleeveB = sleeveB,
-            pantR = bottomR, pantG = bottomG, pantB = bottomB,
+            pantR = pantR, pantG = pantG, pantB = pantB,
             shoeR = shoeR, shoeG = shoeG, shoeB = shoeB,
-            isProStage = isProStage,
-            isChildStage = isChildStage,
-            hasLongPants = hasLongPants,
-            hasWaistBelt = hasWaistBelt,
-            isSwimwear = isSwimwear,
-            wearsHarness = wearsHarness,
-            wearsHelmet = wearsHelmet,
-            hasBeard = hasBeard
+            harnessR = a?.harnessR ?: 0.14f,
+            harnessG = a?.harnessG ?: 0.15f,
+            harnessB = a?.harnessB ?: 0.18f,
+            harnessAccentR = a?.harnessAccentR ?: 0.92f,
+            harnessAccentG = a?.harnessAccentG ?: 0.76f,
+            harnessAccentB = a?.harnessAccentB ?: 0.18f,
+            irisR = a?.irisR ?: 0.28f,
+            irisG = a?.irisG ?: 0.42f,
+            irisB = a?.irisB ?: 0.56f,
+            isProStage = false,
+            isChildStage = false,
+            hasLongPants = true,
+            hasWaistBelt = true,
+            isSwimwear = false,
+            wearsHarness = fallbackHasHarness,
+            wearsHelmet = false,
+            hasBeard = a?.hasGoatee == true,
+            hasFreckles = a?.hasFreckles == true,
+            hasBrowRidge = a?.hasBrowRidge == true,
+            hairStyle = a?.hairStyle ?: HairStyle.SHORT_BLACK,
+            glassesStyle = a?.glassesStyle ?: GlassesStyle.NONE,
+            topStyle = topStyle,
+            pantsStyle = a?.pantsStyle ?: PantsStyle.LOOSE_CASUAL_PANTS,
+            shoeHasWhiteEmblem = a?.shoeHasWhiteEmblem == true,
+            shoeHasNeonOrangeLoop = a?.shoeHasNeonOrangeLoop == true,
+            shoulderWidthFactor = a?.shoulderWidthFactor ?: 1.0f,
+            hipWidthFactor = a?.hipWidthFactor ?: 1.0f
         )
     }
 
     /**
-     * Renders the unified sculpted head, face details, layered hair cap, optional beard,
-     * and optional slate-charcoal climbing helmet with chin straps.
-     * [faceSignZ] = -1f when character faces the wall (-Z), +1f when facing the camera (+Z).
+     * Renders the lifelike human head, sculpted face features, glasses/sunglasses,
+     * freckles/brow ridge/goatee, and spring-damper animated hair!
      */
     fun drawDetailedHead(
         meshes: CharacterMeshSet,
@@ -218,59 +203,318 @@ internal object LowPolyCharacterRenderer {
         palette: OutfitPalette,
         drawMesh: (GlMesh, Vec3, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
         drawBox: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit,
-        drawCyl: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Unit
+        drawCyl: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Unit,
+        drawEllipsoid: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit = { p, rx, ry, rz, r, g, b, rough ->
+            drawBox(p, rx * 2f, ry * 2f, rz * 2f, r, g, b, rough)
+        },
+        hairSwayX: Float = 0f,
+        hairSwayY: Float = 0f,
+        hairBounce: Float = 0f,
+        elapsedSec: Float = 0f
     ) {
         val m = headMult
         val rotY = if (faceSignZ < 0f) 180f else 0f
         val sR = palette.skinR; val sG = palette.skinG; val sB = palette.skinB
         val hR = palette.hairR; val hG = palette.hairG; val hB = palette.hairB
 
-        // 1. Unified sculpted head loft (chin, jaw, cheeks, brow, crown, nose wedge, ears)
+        // 1. Unified sculpted head loft (jaw, chin, cheeks, brow, crown, ears)
         meshes.head?.let {
-            drawMesh(it, headPos, m, m, m, rotY, sR, sG, sB, 0.68f)
+            drawMesh(it, headPos, m, m, m, rotY, sR, sG, sB, 0.62f)
         }
 
-        // 2. Crisp stylized brows, eyes & mouth tucked cleanly onto sculpted face plane
-        val fz = 0.098f * m * faceSignZ
-        // Expressive dark eyebrows
-        drawBox(headPos + Vec3(-0.035f * m, 0.034f * m, fz), 0.034f * m, 0.011f * m, 0.014f * m, hR * 0.88f, hG * 0.88f, hB * 0.88f, 0.88f)
-        drawBox(headPos + Vec3( 0.035f * m, 0.034f * m, fz), 0.034f * m, 0.011f * m, 0.014f * m, hR * 0.88f, hG * 0.88f, hB * 0.88f, 0.88f)
-        // Eye whites + dark pupils
-        drawBox(headPos + Vec3(-0.035f * m, 0.014f * m, fz), 0.025f * m, 0.020f * m, 0.010f * m, 0.96f, 0.96f, 0.96f, 0.35f)
-        drawBox(headPos + Vec3( 0.035f * m, 0.014f * m, fz), 0.025f * m, 0.020f * m, 0.010f * m, 0.96f, 0.96f, 0.96f, 0.35f)
-        drawBox(headPos + Vec3(-0.033f * m, 0.014f * m, fz + 0.005f * m * faceSignZ), 0.014f * m, 0.016f * m, 0.006f * m, 0.10f, 0.10f, 0.12f, 0.25f)
-        drawBox(headPos + Vec3( 0.033f * m, 0.014f * m, fz + 0.005f * m * faceSignZ), 0.014f * m, 0.016f * m, 0.006f * m, 0.10f, 0.10f, 0.12f, 0.25f)
-        if (!palette.hasBeard) {
-            drawBox(headPos + Vec3(0f, -0.056f * m, 0.088f * m * faceSignZ), 0.038f * m, 0.008f * m, 0.008f * m, sR * 0.62f, sG * 0.44f, sB * 0.40f, 0.78f)
+        val fz = 0.097f * m * faceSignZ
+        val backZ = -faceSignZ
+
+        // 2. Gary's subtle curved Neanderthal-like brow ridge (dezent ausgeprägt)
+        if (palette.hasBrowRidge) {
+            drawEllipsoid(
+                headPos + Vec3(0f, 0.044f * m, fz * 0.98f),
+                0.068f * m, 0.015f * m, 0.024f * m,
+                sR * 0.95f, sG * 0.93f, sB * 0.92f, 0.66f
+            )
         }
 
-        // 3. Optional jaw-hugging sculpted beard & mustache (male TEEN_16 / ADULT_PRO)
+        // 3. Natural warm cheek blush + Sunny's freckles
+        for (side in listOf(-1f, 1f)) {
+            drawEllipsoid(
+                headPos + Vec3(side * 0.052f * m, -0.018f * m, 0.088f * m * faceSignZ),
+                0.022f * m, 0.014f * m, 0.010f * m,
+                (sR * 1.04f).coerceAtMost(1f), sG * 0.80f, sB * 0.76f, 0.72f
+            )
+            if (palette.hasFreckles) {
+                val fColR = sR * 0.68f; val fColG = sG * 0.52f; val fColB = sB * 0.40f
+                for ((ox, oy) in listOf(0.036f to -0.008f, 0.046f to -0.015f, 0.058f to -0.006f, 0.042f to -0.022f)) {
+                    drawEllipsoid(
+                        headPos + Vec3(side * ox * m, oy * m, 0.098f * m * faceSignZ),
+                        0.0038f * m, 0.0032f * m, 0.003f * m,
+                        fColR, fColG, fColB, 0.82f
+                    )
+                }
+            }
+        }
+        if (palette.hasFreckles) {
+            drawEllipsoid(headPos + Vec3(0f, -0.004f * m, 0.112f * m * faceSignZ), 0.0038f * m, 0.0030f * m, 0.003f * m, sR * 0.68f, sG * 0.52f, sB * 0.40f, 0.82f)
+        }
+
+        // 4. Sculpted human nose bridge & tip
+        drawEllipsoid(
+            headPos + Vec3(0f, -0.002f * m, 0.106f * m * faceSignZ),
+            0.013f * m, 0.022f * m, 0.018f * m,
+            sR * 0.96f, sG * 0.94f, sB * 0.92f, 0.60f
+        )
+        drawEllipsoid(
+            headPos + Vec3(0f, -0.018f * m, 0.114f * m * faceSignZ),
+            0.016f * m, 0.010f * m, 0.014f * m,
+            (sR * 1.02f).coerceAtMost(1f), sG * 0.88f, sB * 0.84f, 0.62f
+        )
+
+        // 5. Realistic eyes (sclera, colored iris, dark pupil, soft eyelid/lash line & arched brows)
+        for (side in listOf(-1f, 1f)) {
+            val ex = side * 0.036f * m
+            // Soft shaped eyebrows
+            drawEllipsoid(
+                headPos + Vec3(ex, 0.036f * m, fz * 1.01f),
+                0.020f * m, 0.0052f * m, 0.008f * m,
+                hR * 0.78f, hG * 0.76f, hB * 0.74f, 0.88f
+            )
+            // Eye sclera (off-white curved almond shape)
+            drawEllipsoid(
+                headPos + Vec3(ex, 0.014f * m, fz),
+                0.0155f * m, 0.0105f * m, 0.0065f * m,
+                0.96f, 0.95f, 0.94f, 0.25f
+            )
+            // Colored iris
+            drawEllipsoid(
+                headPos + Vec3(ex, 0.014f * m, fz + 0.0045f * m * faceSignZ),
+                0.0085f * m, 0.0085f * m, 0.0038f * m,
+                palette.irisR, palette.irisG, palette.irisB, 0.18f
+            )
+            // Crisp pupil + catchlight sparkle
+            drawEllipsoid(
+                headPos + Vec3(ex, 0.014f * m, fz + 0.0068f * m * faceSignZ),
+                0.0046f * m, 0.0046f * m, 0.0025f * m,
+                0.06f, 0.06f, 0.08f, 0.12f
+            )
+            drawEllipsoid(
+                headPos + Vec3(ex + 0.003f * m, 0.017f * m, fz + 0.0085f * m * faceSignZ),
+                0.0018f * m, 0.0018f * m, 0.0015f * m,
+                0.99f, 0.99f, 0.99f, 0.10f
+            )
+            // Upper lash/eyelid line
+            drawBox(
+                headPos + Vec3(ex, 0.023f * m, fz + 0.004f * m * faceSignZ),
+                0.030f * m, 0.004f * m, 0.006f * m,
+                0.14f, 0.11f, 0.10f, 0.78f
+            )
+        }
+
+        // 6. Natural sculpted upper & lower lips
+        val lipR = (sR * 0.78f + 0.12f).coerceAtMost(0.95f)
+        val lipG = sG * 0.56f
+        val lipB = sB * 0.55f
+        drawEllipsoid(headPos + Vec3(0f, -0.048f * m, 0.095f * m * faceSignZ), 0.023f * m, 0.0055f * m, 0.009f * m, lipR * 0.92f, lipG * 0.90f, lipB * 0.90f, 0.45f)
+        drawEllipsoid(headPos + Vec3(0f, -0.056f * m, 0.093f * m * faceSignZ), 0.020f * m, 0.0065f * m, 0.009f * m, lipR, lipG, lipB, 0.40f)
+
+        // 7. Gary's dark-blonde goatee (Ziegenbart)
         if (palette.hasBeard) {
-            meshes.beard?.let {
-                drawMesh(it, headPos, m, m, m, rotY, hR * 0.92f, hG * 0.92f, hB * 0.92f, 0.92f)
-            }
+            drawEllipsoid(headPos + Vec3(0f, -0.074f * m, 0.076f * m * faceSignZ), 0.026f * m, 0.028f * m, 0.020f * m, hR * 0.90f, hG * 0.88f, hB * 0.84f, 0.92f)
+            drawEllipsoid(headPos + Vec3(0f, -0.037f * m, 0.092f * m * faceSignZ), 0.026f * m, 0.007f * m, 0.010f * m, hR * 0.88f, hG * 0.86f, hB * 0.82f, 0.92f)
         }
 
-        // 4. Unified cohesive hair cap (nape, crown, bangs, sideburns, tufts)
+        // 8. Character-specific Glasses & Sunglasses
+        drawGlasses(headPos, m, faceSignZ, palette.glassesStyle, drawBox, drawCyl, drawEllipsoid)
+
+        // 9. Base hair cap + Dynamic spring-damper animated hair geometry!
         meshes.hair?.let {
-            val hairScaleY = if (palette.wearsHelmet) m * 0.90f else m
-            val hairScaleXZ = if (palette.wearsHelmet) m * 0.96f else m
-            drawMesh(it, headPos, hairScaleXZ, hairScaleY, hairScaleXZ, rotY, hR, hG, hB, 0.88f)
-        }
-
-        // 5. Clean matte alpine sport-climbing helmet (bright chalk-white/ice-grey) + chin straps
-        if (palette.wearsHelmet) {
-            meshes.helmet?.let {
-                drawMesh(it, headPos, m, m, m, rotY, 0.86f, 0.89f, 0.92f, 0.36f)
+            val scaleY = when (palette.hairStyle) {
+                HairStyle.SHORT_BLACK -> m * 0.96f
+                HairStyle.MAN_BUN_BLONDE -> m * 1.01f
+                else -> m * 1.04f
             }
-            drawCyl(headPos + Vec3(-0.098f * m, 0.036f * m, 0f), headPos + Vec3(-0.044f * m, -0.090f * m, 0.040f * m * faceSignZ), 0.009f * m, 0.18f, 0.20f, 0.24f, 0.88f)
-            drawCyl(headPos + Vec3( 0.098f * m, 0.036f * m, 0f), headPos + Vec3( 0.044f * m, -0.090f * m, 0.040f * m * faceSignZ), 0.009f * m, 0.18f, 0.20f, 0.24f, 0.88f)
+            drawMesh(it, headPos, m * 1.01f, scaleY, m * 1.01f, rotY, hR, hG, hB, 0.56f)
+        }
+        drawDynamicHair(
+            headPos = headPos,
+            m = m,
+            backZ = backZ,
+            faceSignZ = faceSignZ,
+            style = palette.hairStyle,
+            hR = hR, hG = hG, hB = hB,
+            swayX = hairSwayX,
+            swayY = hairSwayY,
+            bounce = hairBounce,
+            elapsedSec = elapsedSec,
+            drawEllipsoid = drawEllipsoid,
+            drawCyl = drawCyl
+        )
+    }
+
+    private fun drawGlasses(
+        headPos: Vec3,
+        m: Float,
+        faceSignZ: Float,
+        style: GlassesStyle,
+        drawBox: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit,
+        drawCyl: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Unit,
+        drawEllipsoid: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit
+    ) {
+        if (style == GlassesStyle.NONE) return
+        val gz = 0.114f * m * faceSignZ
+        when (style) {
+            GlassesStyle.LARGE_THIN_FRAME -> {
+                // Sunny: relatively large lenses with delicate thin bronze-gold frame
+                val fR = 0.52f; val fG = 0.42f; val fB = 0.28f
+                for (side in listOf(-1f, 1f)) {
+                    val gx = side * 0.036f * m
+                    drawBox(headPos + Vec3(gx, 0.032f * m, gz), 0.044f * m, 0.004f * m, 0.005f * m, fR, fG, fB, 0.22f)
+                    drawBox(headPos + Vec3(gx, -0.006f * m, gz), 0.044f * m, 0.004f * m, 0.005f * m, fR, fG, fB, 0.22f)
+                    drawBox(headPos + Vec3(gx - 0.022f * m, 0.013f * m, gz), 0.004f * m, 0.040f * m, 0.005f * m, fR, fG, fB, 0.22f)
+                    drawBox(headPos + Vec3(gx + 0.022f * m, 0.013f * m, gz), 0.004f * m, 0.040f * m, 0.005f * m, fR, fG, fB, 0.22f)
+                    // Temple arm reaching back to ear
+                    drawCyl(
+                        headPos + Vec3(side * 0.058f * m, 0.020f * m, gz),
+                        headPos + Vec3(side * 0.095f * m, 0.014f * m, 0.005f * m),
+                        0.0028f * m, fR, fG, fB, 0.24f
+                    )
+                }
+                // Bridge
+                drawBox(headPos + Vec3(0f, 0.018f * m, gz), 0.028f * m, 0.004f * m, 0.005f * m, fR, fG, fB, 0.22f)
+            }
+            GlassesStyle.THIN_FRAME -> {
+                // Gary: thin metallic dark-gunmetal frame glasses
+                val fR = 0.22f; val fG = 0.24f; val fB = 0.28f
+                for (side in listOf(-1f, 1f)) {
+                    val gx = side * 0.036f * m
+                    drawBox(headPos + Vec3(gx, 0.026f * m, gz), 0.039f * m, 0.004f * m, 0.005f * m, fR, fG, fB, 0.20f)
+                    drawBox(headPos + Vec3(gx, -0.001f * m, gz), 0.039f * m, 0.004f * m, 0.005f * m, fR, fG, fB, 0.20f)
+                    drawBox(headPos + Vec3(gx - 0.0195f * m, 0.0125f * m, gz), 0.004f * m, 0.030f * m, 0.005f * m, fR, fG, fB, 0.20f)
+                    drawBox(headPos + Vec3(gx + 0.0195f * m, 0.0125f * m, gz), 0.004f * m, 0.030f * m, 0.005f * m, fR, fG, fB, 0.20f)
+                    drawCyl(
+                        headPos + Vec3(side * 0.056f * m, 0.018f * m, gz),
+                        headPos + Vec3(side * 0.095f * m, 0.014f * m, 0.005f * m),
+                        0.0028f * m, fR, fG, fB, 0.22f
+                    )
+                }
+                drawBox(headPos + Vec3(0f, 0.016f * m, gz), 0.032f * m, 0.004f * m, 0.005f * m, fR, fG, fB, 0.20f)
+            }
+            GlassesStyle.SUNGLASSES -> {
+                // Johnny: stylish tinted dark sunglasses
+                val fR = 0.08f; val fG = 0.08f; val fB = 0.10f
+                for (side in listOf(-1f, 1f)) {
+                    val gx = side * 0.037f * m
+                    drawEllipsoid(headPos + Vec3(gx, 0.013f * m, gz), 0.023f * m, 0.016f * m, 0.006f * m, 0.05f, 0.07f, 0.10f, 0.08f)
+                    drawBox(headPos + Vec3(gx, 0.026f * m, gz), 0.048f * m, 0.005f * m, 0.007f * m, fR, fG, fB, 0.16f)
+                    drawCyl(
+                        headPos + Vec3(side * 0.060f * m, 0.020f * m, gz),
+                        headPos + Vec3(side * 0.095f * m, 0.014f * m, 0.005f * m),
+                        0.004f * m, fR, fG, fB, 0.18f
+                    )
+                }
+                drawBox(headPos + Vec3(0f, 0.022f * m, gz), 0.030f * m, 0.006f * m, 0.007f * m, fR, fG, fB, 0.16f)
+            }
+            GlassesStyle.NONE -> Unit
         }
     }
 
     /**
-     * Renders waist belt (Stage 2 CHILD_10 & up), climbing harness with brass buckle,
-     * sculpted curved yellow/gold gear loops, and rear chalk bag.
+     * Multi-segment spring-damper animated hair geometry per character.
+     */
+    private fun drawDynamicHair(
+        headPos: Vec3,
+        m: Float,
+        backZ: Float,
+        faceSignZ: Float,
+        style: HairStyle,
+        hR: Float, hG: Float, hB: Float,
+        swayX: Float,
+        swayY: Float,
+        bounce: Float,
+        elapsedSec: Float,
+        drawEllipsoid: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit,
+        drawCyl: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Unit
+    ) {
+        val sx = swayX * 0.14f * m
+        val sy = swayY * 0.10f * m
+        val b = bounce * 0.025f * m
+        when (style) {
+            HairStyle.CURLY_BROWN -> {
+                // Julia: bouncy multi-cluster curly brown locks framing cheeks & back of neck
+                val curls = listOf(
+                    Triple(-0.088f, 0.040f, 0.02f),
+                    Triple( 0.088f, 0.040f, 0.02f),
+                    Triple(-0.102f, -0.018f, -0.02f),
+                    Triple( 0.102f, -0.018f, -0.02f),
+                    Triple(-0.092f, -0.078f, -0.04f),
+                    Triple( 0.092f, -0.078f, -0.04f),
+                    Triple(-0.048f, -0.105f, -0.08f),
+                    Triple( 0.000f, -0.112f, -0.09f),
+                    Triple( 0.048f, -0.105f, -0.08f),
+                    Triple(-0.068f, 0.086f, -0.03f),
+                    Triple( 0.000f, 0.098f, -0.02f),
+                    Triple( 0.068f, 0.086f, -0.03f)
+                )
+                for ((i, c) in curls.withIndex()) {
+                    val phase = elapsedSec * 2.6f + i * 0.7f
+                    val micro = sin(phase) * (0.006f + b * 0.8f)
+                    val depthW = if (c.second < 0f) 1.0f else 0.35f
+                    drawEllipsoid(
+                        headPos + Vec3(c.first * m + sx * depthW + micro, c.second * m + sy * depthW, c.third * m * faceSignZ + backZ * 0.02f * m),
+                        0.046f * m, 0.044f * m, 0.044f * m,
+                        hR * (0.90f + (i % 3) * 0.07f), hG * (0.90f + (i % 3) * 0.07f), hB * (0.90f + (i % 3) * 0.07f),
+                        0.56f
+                    )
+                }
+            }
+            HairStyle.LONG_BLONDE -> {
+                // Sunny: multi-segment long blonde pendulum chain cascading past shoulders
+                val anchorL = headPos + Vec3(-0.066f * m, 0.01f * m, backZ * 0.072f * m)
+                val anchorR = headPos + Vec3( 0.066f * m, 0.01f * m, backZ * 0.072f * m)
+                val anchorC = headPos + Vec3(0f, 0.02f * m, backZ * 0.092f * m)
+                for ((idx, base) in listOf(anchorL, anchorC, anchorR).withIndex()) {
+                    val spread = (idx - 1) * 0.018f * m
+                    var prev = base
+                    for (seg in 1..4) {
+                        val t = seg / 4f
+                        val flex = t * t
+                        val breeze = sin(elapsedSec * 2.2f + idx * 0.9f + seg * 0.6f) * 0.010f * flex
+                        val next = base + Vec3(sx * 1.45f * flex + spread * t + breeze, -0.078f * seg * m + sy * 0.65f * flex, backZ * 0.032f * m * flex)
+                        val r = (0.044f - seg * 0.0055f) * m
+                        drawCyl(prev, next, r, hR * (0.96f + t * 0.08f), hG * (0.96f + t * 0.08f), hB * (0.94f + t * 0.08f), 0.50f)
+                        prev = next
+                    }
+                }
+                // Soft side-swept blonde framing strands
+                drawEllipsoid(headPos + Vec3(-0.086f * m + sx * 0.4f, -0.03f * m, 0.04f * m * faceSignZ), 0.026f * m, 0.085f * m, 0.028f * m, hR, hG, hB, 0.52f)
+                drawEllipsoid(headPos + Vec3( 0.086f * m + sx * 0.4f, -0.03f * m, 0.04f * m * faceSignZ), 0.026f * m, 0.085f * m, 0.028f * m, hR, hG, hB, 0.52f)
+            }
+            HairStyle.MAN_BUN_BLONDE -> {
+                // Gary: dark-blonde tied man bun at the crown-back + hair tie + subtle dynamic nape strands
+                val bunCenter = headPos + Vec3(sx * 0.28f, 0.072f * m + sy * 0.18f, backZ * 0.128f * m)
+                drawCyl(
+                    headPos + Vec3(0f, 0.062f * m, backZ * 0.095f * m),
+                    bunCenter,
+                    0.026f * m, 0.14f, 0.14f, 0.16f, 0.85f // dark elastic hair band
+                )
+                drawEllipsoid(bunCenter, 0.048f * m, 0.046f * m, 0.048f * m, hR * 1.04f, hG * 1.02f, hB * 0.96f, 0.58f)
+                // Loose spring-driven nape & temple strands
+                for (side in listOf(-1f, 1f)) {
+                    drawCyl(
+                        headPos + Vec3(side * 0.056f * m, -0.055f * m, backZ * 0.068f * m),
+                        headPos + Vec3(side * 0.062f * m + sx * 0.65f, -0.125f * m + sy * 0.4f, backZ * 0.084f * m),
+                        0.011f * m, hR * 0.92f, hG * 0.92f, hB * 0.90f, 0.60f
+                    )
+                }
+            }
+            HairStyle.SHORT_BLACK -> {
+                // Johnny: sleek tapered short black crop hugging the skull cleanly
+                drawEllipsoid(headPos + Vec3(0f, 0.094f * m, 0.012f * m * faceSignZ), 0.092f * m, 0.036f * m, 0.098f * m, hR, hG, hB, 0.58f)
+            }
+        }
+    }
+
+    /**
+     * Renders waist belt, character-colored climbing harness (turquoise for Sunny, white for Johnny,
+     * blue+yellow accents for Gary, charcoal+rose for Julia), gear loops, and chalk bag.
      */
     fun drawHarnessDetails(
         meshes: CharacterMeshSet,
@@ -285,39 +529,47 @@ internal object LowPolyCharacterRenderer {
         drawEllipsoid: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit,
         drawCyl: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Unit
     ) {
-        if (!palette.hasWaistBelt && !palette.wearsHarness) return
-        val hW = 0.144f * muscle * pelvisBulk
-        val beltColR = if (palette.wearsHarness) 0.11f else 0.24f
-        val beltColG = if (palette.wearsHarness) 0.12f else 0.18f
-        val beltColB = if (palette.wearsHarness) 0.14f else 0.14f
-        // Padded waist belt wrapping hip cleanly
-        drawBox(pelvis + Vec3(0f, 0.044f * hs, 0f), hW * 2.04f, 0.056f * pelvisBulk, 0.195f * muscle * pelvisBulk, beltColR, beltColG, beltColB, 0.90f)
-        // Brass/gold front buckle
-        drawBox(pelvis + Vec3(0f, 0.044f * hs, -bagSideZ * 0.105f * muscle * pelvisBulk), 0.052f * pelvisBulk, 0.048f * pelvisBulk, 0.026f * pelvisBulk, 0.92f, 0.74f, 0.20f, 0.24f)
-
         if (!palette.wearsHarness) return
+        val hW = 0.146f * muscle * pelvisBulk * palette.hipWidthFactor
+        // Padded waist belt in character harness color
+        drawBox(pelvis + Vec3(0f, 0.044f * hs, 0f), hW * 2.04f, 0.060f * pelvisBulk, 0.198f * muscle * pelvisBulk, palette.harnessR, palette.harnessG, palette.harnessB, 0.72f)
+        // Contrast accent trim strip along belt
+        drawBox(pelvis + Vec3(0f, 0.044f * hs, bagSideZ * 0.100f * muscle * pelvisBulk), hW * 1.98f, 0.016f * pelvisBulk, 0.016f * pelvisBulk, palette.harnessAccentR, palette.harnessAccentG, palette.harnessAccentB, 0.52f)
+        // Metal front buckle
+        drawBox(pelvis + Vec3(0f, 0.044f * hs, -bagSideZ * 0.108f * muscle * pelvisBulk), 0.052f * pelvisBulk, 0.048f * pelvisBulk, 0.026f * pelvisBulk, 0.90f, 0.76f, 0.24f, 0.24f)
+        // Leg-loop accent rings wrapping hips
+        for (side in listOf(-1f, 1f)) {
+            drawCyl(
+                pelvis + Vec3(side * 0.115f * pelvisBulk * palette.hipWidthFactor, -0.055f * hs, 0f),
+                pelvis + Vec3(side * 0.115f * pelvisBulk * palette.hipWidthFactor, -0.105f * hs, 0f),
+                0.108f * pelvisBulk,
+                palette.harnessR, palette.harnessG, palette.harnessB, 0.76f
+            )
+            // Gary's yellow accents / Johnny's red pockets rendered cleanly on hips/thighs!
+            if (palette.pantsStyle == PantsStyle.BLACK_RED_POCKETS) {
+                drawBox(
+                    pelvis + Vec3(side * 0.148f * pelvisBulk, -0.10f * hs, bagSideZ * 0.03f * pelvisBulk),
+                    0.024f * pelvisBulk, 0.125f * hs, 0.110f * pelvisBulk,
+                    0.82f, 0.14f, 0.14f, 0.84f
+                )
+            }
+        }
 
-        // Sculpted curved C-shaped yellow/gold gear loops hugging left & right hips
-        val gR = if (palette.isProStage) 0.95f else 0.88f
-        val gG = if (palette.isProStage) 0.76f else 0.68f
-        val gB = if (palette.isProStage) 0.15f else 0.18f
-        val loopScale = pelvisBulk * (0.94f + if (palette.isProStage) 0.14f else 0f)
+        // Gear loops
+        val loopScale = pelvisBulk * 0.98f
         meshes.gearLoopL?.let {
-            drawMesh(it, pelvis + Vec3(-hW * 0.98f, 0.028f * hs, 0f), loopScale, loopScale, loopScale, 0f, gR, gG, gB, 0.42f)
+            drawMesh(it, pelvis + Vec3(-hW * 0.98f, 0.028f * hs, 0f), loopScale, loopScale, loopScale, 0f, palette.harnessAccentR, palette.harnessAccentG, palette.harnessAccentB, 0.40f)
         }
         meshes.gearLoopR?.let {
-            drawMesh(it, pelvis + Vec3( hW * 0.98f, 0.028f * hs, 0f), loopScale, loopScale, loopScale, 0f, gR, gG, gB, 0.42f)
+            drawMesh(it, pelvis + Vec3( hW * 0.98f, 0.028f * hs, 0f), loopScale, loopScale, loopScale, 0f, palette.harnessAccentR, palette.harnessAccentG, palette.harnessAccentB, 0.40f)
         }
 
-        // Chalk bag tucked on lower back
-        val bagPos = pelvis + Vec3(0.025f * hs, -0.01f * hs, bagSideZ * 0.132f * muscle * pelvisBulk)
-        drawCyl(bagPos + Vec3(0f, -0.064f * pelvisBulk, 0f), bagPos + Vec3(0f, 0.054f * pelvisBulk, 0f), 0.050f * pelvisBulk, 0.22f, 0.25f, 0.29f, 0.94f)
+        // Chalk bag on lower back matching harness accent
+        val bagPos = pelvis + Vec3(0.025f * hs, -0.01f * hs, bagSideZ * 0.136f * muscle * pelvisBulk)
+        drawCyl(bagPos + Vec3(0f, -0.064f * pelvisBulk, 0f), bagPos + Vec3(0f, 0.054f * pelvisBulk, 0f), 0.050f * pelvisBulk, palette.harnessR * 0.85f, palette.harnessG * 0.85f, palette.harnessB * 0.85f, 0.88f)
         drawEllipsoid(bagPos + Vec3(0f, 0.056f * pelvisBulk, 0f), 0.046f * pelvisBulk, 0.020f * pelvisBulk, 0.046f * pelvisBulk, 0.94f, 0.93f, 0.90f, 1.0f)
     }
 
-    /**
-     * Draws detailed alpine jacket high collar, shoulder/chest harness straps & compact pack (ADULT_PRO).
-     */
     fun drawProJacketDetails(
         pelvis: Vec3,
         chest: Vec3,
@@ -327,31 +579,9 @@ internal object LowPolyCharacterRenderer {
         drawBox: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit,
         drawCyl: (Vec3, Vec3, Float, Float, Float, Float, Float) -> Unit
     ) {
-        // Dark charcoal high alpine collar
-        drawCyl(chest + Vec3(0f, -0.01f * hs, 0f), chest + Vec3(0f, 0.088f * hs, 0f), 0.088f * torsoBulk, 0.15f, 0.17f, 0.20f, 0.88f)
-        // Contrasting black shoulder/chest harness straps (both front & back)
-        for (side in listOf(-1f, 1f)) {
-            drawCyl(
-                pelvis + Vec3(side * 0.090f * torsoBulk, 0.10f * hs, backSignZ * 0.092f * torsoBulk),
-                chest + Vec3(side * 0.112f * torsoBulk, 0.02f * hs, backSignZ * 0.090f * torsoBulk),
-                0.023f * torsoBulk, 0.13f, 0.14f, 0.17f, 0.86f
-            )
-            drawCyl(
-                pelvis + Vec3(side * 0.090f * torsoBulk, 0.10f * hs, -backSignZ * 0.092f * torsoBulk),
-                chest + Vec3(side * 0.112f * torsoBulk, 0.02f * hs, -backSignZ * 0.090f * torsoBulk),
-                0.023f * torsoBulk, 0.13f, 0.14f, 0.17f, 0.86f
-            )
-        }
-        // Horizontal chest strap across back & front
-        drawBox(chest + Vec3(0f, -0.075f * hs, backSignZ * 0.096f * torsoBulk), 0.25f * torsoBulk, 0.032f * torsoBulk, 0.022f * torsoBulk, 0.13f, 0.14f, 0.17f, 0.86f)
-        drawBox(chest + Vec3(0f, -0.075f * hs, -backSignZ * 0.096f * torsoBulk), 0.25f * torsoBulk, 0.032f * torsoBulk, 0.022f * torsoBulk, 0.13f, 0.14f, 0.17f, 0.86f)
-        // Compact alpine daypack silhouette on back
-        drawBox(pelvis + (chest - pelvis) * 0.60f + Vec3(0f, 0f, backSignZ * 0.118f * torsoBulk), 0.185f * torsoBulk, 0.23f * hs, 0.070f * torsoBulk, 0.17f, 0.19f, 0.22f, 0.90f)
+        // Intentionally empty — pure free-climbing sport apparel only.
     }
 
-    /**
-     * Renders a sculpted climbing hand with 4 distinct fingers and an opposable thumb.
-     */
     fun drawHand(
         meshes: CharacterMeshSet,
         handPos: Vec3,
@@ -373,14 +603,15 @@ internal object LowPolyCharacterRenderer {
         val scale = if (holdingRope) pelvisBulk * 1.18f else pelvisBulk * 1.06f
         val yOff = if (holdingRope) -0.040f * scale else -0.018f * scale
         if (hm != null) {
-            drawMesh(hm, handPos + Vec3(0f, yOff, 0f), scale, scale, scale, rotY, r, g, b, 0.78f)
+            drawMesh(hm, handPos + Vec3(0f, yOff, 0f), scale, scale, scale, rotY, r, g, b, 0.64f)
         } else {
-            drawBox(handPos, 0.068f * pelvisBulk, 0.080f * pelvisBulk, 0.044f * pelvisBulk, r, g, b, 0.84f)
+            drawBox(handPos, 0.068f * pelvisBulk, 0.080f * pelvisBulk, 0.044f * pelvisBulk, r, g, b, 0.68f)
         }
     }
 
     /**
-     * Renders a sculpted chunky hiking/climbing boot (ankle collar, sloped instep, rounded toe box + thick rubber lugged sole).
+     * Renders climbing shoes including Gary's blue upper, white emblem, black rubber sole,
+     * and neon-orange rear heel pull loop!
      */
     fun drawBoot(
         meshes: CharacterMeshSet,
@@ -392,19 +623,37 @@ internal object LowPolyCharacterRenderer {
         drawBox: (Vec3, Float, Float, Float, Float, Float, Float, Float) -> Unit
     ) {
         val rotY = if (forwardSignZ < 0f) 180f else 0f
-        if (palette.isSwimwear) {
-            drawBox(footPos + Vec3(0f, 0f, forwardSignZ * 0.04f * pelvisBulk), 0.078f * pelvisBulk, 0.050f * pelvisBulk, 0.15f * pelvisBulk, palette.skinR, palette.skinG, palette.skinB, 0.80f)
-            return
-        }
         val bu = meshes.bootUpper
         val bs = meshes.bootSole
         if (bu != null && bs != null) {
-            drawMesh(bu, footPos, pelvisBulk, pelvisBulk, pelvisBulk, rotY, palette.shoeR, palette.shoeG, palette.shoeB, 0.72f)
-            drawMesh(bs, footPos, pelvisBulk, pelvisBulk, pelvisBulk, rotY, 0.09f, 0.10f, 0.11f, 0.94f)
+            drawMesh(bu, footPos, pelvisBulk, pelvisBulk, pelvisBulk, rotY, palette.shoeR, palette.shoeG, palette.shoeB, 0.68f)
+            drawMesh(bs, footPos, pelvisBulk, pelvisBulk, pelvisBulk, rotY, 0.06f, 0.06f, 0.07f, 0.96f)
         } else {
             val fz = forwardSignZ * 0.042f * pelvisBulk
-            drawBox(footPos + Vec3(0f, 0.008f * pelvisBulk, fz), 0.088f * pelvisBulk, 0.068f * pelvisBulk, 0.172f * pelvisBulk, palette.shoeR, palette.shoeG, palette.shoeB, 0.72f)
-            drawBox(footPos + Vec3(0f, -0.028f * pelvisBulk, fz), 0.094f * pelvisBulk, 0.023f * pelvisBulk, 0.182f * pelvisBulk, 0.09f, 0.10f, 0.11f, 0.92f)
+            drawBox(footPos + Vec3(0f, 0.008f * pelvisBulk, fz), 0.088f * pelvisBulk, 0.068f * pelvisBulk, 0.172f * pelvisBulk, palette.shoeR, palette.shoeG, palette.shoeB, 0.68f)
+            drawBox(footPos + Vec3(0f, -0.028f * pelvisBulk, fz), 0.094f * pelvisBulk, 0.023f * pelvisBulk, 0.182f * pelvisBulk, 0.06f, 0.06f, 0.07f, 0.94f)
+        }
+
+        // Gary's white emblem on the shoe side
+        if (palette.shoeHasWhiteEmblem) {
+            drawBox(
+                footPos + Vec3(0.046f * pelvisBulk, 0.012f * pelvisBulk, forwardSignZ * 0.035f * pelvisBulk),
+                0.010f * pelvisBulk, 0.026f * pelvisBulk, 0.042f * pelvisBulk,
+                0.96f, 0.96f, 0.98f, 0.42f
+            )
+            drawBox(
+                footPos + Vec3(-0.046f * pelvisBulk, 0.012f * pelvisBulk, forwardSignZ * 0.035f * pelvisBulk),
+                0.010f * pelvisBulk, 0.026f * pelvisBulk, 0.042f * pelvisBulk,
+                0.96f, 0.96f, 0.98f, 0.42f
+            )
+        }
+        // Gary's neon-orange heel pull loop at the back of each shoe
+        if (palette.shoeHasNeonOrangeLoop) {
+            drawBox(
+                footPos + Vec3(0f, 0.046f * pelvisBulk, -forwardSignZ * 0.056f * pelvisBulk),
+                0.020f * pelvisBulk, 0.036f * pelvisBulk, 0.026f * pelvisBulk,
+                1.00f, 0.36f, 0.04f, 0.35f
+            )
         }
     }
 }

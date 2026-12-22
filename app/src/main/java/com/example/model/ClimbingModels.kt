@@ -250,11 +250,18 @@ enum class CalloutStyle {
     GOLD
 }
 
+enum class LoweringMood(val label: String, val badge: String) {
+    EXHAUSTED_LIMP("Völlig ausgepowert", "Schlapp im Seil"),
+    CELEBRATING("Großer Erfolg!", "Jubelnd im Seil"),
+    CALM_ROUTINE("Souverän gemeistert", "Entspannt im Seil")
+}
+
 enum class ClimbPhase {
     CLIMBING,
     FALLING,
     CAUGHT_ON_ROPE,
-    SUMMIT
+    SUMMIT,
+    LOWERING
 }
 
 sealed interface ClimbingEvent {
@@ -266,6 +273,7 @@ sealed interface ClimbingEvent {
     data object FallStarted : ClimbingEvent
     data object RopeCaught : ClimbingEvent
     data object SummitReached : ClimbingEvent
+    data class LoweringStarted(val mood: LoweringMood) : ClimbingEvent
 }
 
 data class RopeClipState(
@@ -335,7 +343,15 @@ data class PhysicsSnapshot(
     val heartRateBpm: Int = 76,
     val heartRateZone: HeartRateZone = HeartRateZone.LOW,
     val muscleFatigue: MuscleFatigue = MuscleFatigue(),
-    val fearPenalty: Float = 0f
+    val fearPenalty: Float = 0f,
+    val loweringProgress: Float = 0f,
+    val loweringMood: LoweringMood = LoweringMood.CALM_ROUTINE,
+    val isFirstAscent: Boolean = false,
+    val hairVelX: Float = 0f,
+    val hairVelY: Float = 0f,
+    val hairSwayX: Float = 0f,
+    val hairSwayY: Float = 0f,
+    val hairBounce: Float = 0f
 ) {
     val altitudeMeters: Float get() = (chest.y.coerceAtLeast(0f)).coerceAtMost(route.heightMeters)
     val progressFraction: Float

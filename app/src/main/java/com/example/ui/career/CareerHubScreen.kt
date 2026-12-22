@@ -1,7 +1,10 @@
 package com.example.ui.career
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,26 +26,24 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FitnessCenter
-import androidx.compose.material.icons.filled.HelpOutline
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Landscape
+import androidx.compose.material.icons.filled.MonitorWeight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terrain
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Water
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,27 +54,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.CareerCharacterEntity
+import com.example.data.RouteCatalog
+import com.example.data.RouteRecord
+import com.example.engine3d.RockPhotoStyles
+import com.example.engine3d.WaterFeature
 import com.example.model.CareerCatalog
 import com.example.model.CareerCharacter
-import com.example.model.CareerLevelDef
 import com.example.model.CharacterSkills
-import com.example.model.CharacterVisualProfile
-import com.example.model.FeatureFlags
-import com.example.model.LifeStage
+import com.example.model.CragArea
 import com.example.model.MuscleGroup
 import com.example.model.SkillType
 import com.example.ui.theme.CarabinerGold
@@ -88,53 +86,669 @@ import com.example.ui.theme.SlateDeep
 import com.example.ui.theme.SlateSurface
 import kotlin.math.roundToInt
 
+/**
+ * Free Outdoor Climbing Home Screen ("Vertical GRIP v0.2").
+ * Top carousel: 4 characters with live skill bars & tappable Kraft (5 muscles) / Gewicht (kg breakdown).
+ * Bottom carousel: 10 outdoor crags with rock preview, nature highlight badge, UIAA range & /8 progress.
+ */
 @Composable
 fun CareerHubScreen(
     selectedCharacterId: String,
     careerEntities: Map<String, CareerCharacterEntity>,
+    routeRecords: Map<String, RouteRecord>,
     trainingBanner: String?,
     onSelectCharacter: (String) -> Unit,
-    onStartCareerLevel: (Int, String?) -> Unit,
-    onOpenIndoorHallPicker: (Int) -> Unit,
-    onOpenLicenses: () -> Unit,
+    onOpenCrag: (String) -> Unit,
     onOpenTrainingLobby: () -> Unit,
-    onOpenFreeRoutes: () -> Unit,
     onDismissBanner: () -> Unit,
     onOpenGuide: () -> Unit
 ) {
+    val characters = CareerCatalog.characters
+    val crags = RouteCatalog.crags
     val activeChar = CareerCatalog.characterById(selectedCharacterId)
-    val entity = careerEntities[selectedCharacterId]
-    val skills = entity?.toSkills() ?: activeChar.baseSkills
-    val unlockedLevel = entity?.unlockedLevel ?: 1
-    val completedLevels = entity?.completedLevels ?: 0
-    val belayExamPassed = entity?.belayExamPassed ?: false
-    val leadClipExamPassed = entity?.leadClipExamPassed ?: false
-    val vorstiegUnlocked = (entity?.vorstiegUnlocked ?: false) || (belayExamPassed && leadClipExamPassed)
+    val activeSkills = careerEntities[selectedCharacterId]?.toSkills() ?: activeChar.baseSkills
+    val gradeRec = remember(activeChar, activeSkills) {
+        CareerCatalog.recommendGrades(activeSkills, activeChar.strengthFactor)
+    }
 
-    val currentStage = when {
-        unlockedLevel <= 1 -> LifeStage.CHILD_6
-        unlockedLevel == 2 -> LifeStage.CHILD_10
-        unlockedLevel <= 4 -> LifeStage.TEEN_16
-        else -> LifeStage.ADULT_PRO
+    var expandedMuscleCharId by remember { mutableStateOf<String?>(null) }
+    var expandedWeightCharId by remember { mutableStateOf<String?>(null) }
+
+    val charListState = rememberLazyListState()
+    val cragListState = rememberLazyListState()
+
+    val backdropBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF0C151F),
+                SlateDeep,
+                Color(0xFF0B1218)
+            )
+        )
     }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SlateDeep)
+            .background(backdropBrush)
             .windowInsetsPadding(WindowInsets.safeDrawing),
-        contentPadding = PaddingValues(bottom = 28.dp)
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Header
+        // 1. Clean Top Header
         item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(listOf(SafetyOrange, CarabinerGold))
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Terrain,
+                        contentDescription = null,
+                        tint = SlateDeep,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Vertical GRIP",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.5.sp
+                            ),
+                            color = ChalkWhite
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = CarabinerGold.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, CarabinerGold.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "v0.2",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
+                                color = CarabinerGold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Freies Outdoor-Klettern · ${gradeRec.optimalRange}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SandMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onOpenTrainingLobby,
+                    modifier = Modifier.testTag("open_training_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FitnessCenter,
+                        contentDescription = "Training",
+                        tint = CarabinerGold
+                    )
+                }
+                IconButton(
+                    onClick = onOpenGuide,
+                    modifier = Modifier.testTag("open_guide_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                        contentDescription = "Steuerung & Hilfe",
+                        tint = ChalkWhite
+                    )
+                }
+            }
+        }
+
+        // 2. Dismissable Training / Detraining Banner
+        if (trainingBanner != null) {
+            item {
+                AnimatedVisibility(
+                    visible = true,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GripExcellent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, GripExcellent.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("home_status_banner")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        ) {
+                            Text(
+                                text = trainingBanner,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = GripExcellent,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissBanner,
+                                modifier = Modifier.testTag("dismiss_banner_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Hinweis schließen",
+                                    tint = GripExcellent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Top Carousel: Kletterer wählen
+        item {
+            SectionHeader(
+                title = "KLETTERER",
+                subtitle = "Seitlich wischen · Kraft & Gewicht antippen für Details"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                state = charListState,
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(characters, key = { it.id }) { charDef ->
+                    val skills = careerEntities[charDef.id]?.toSkills() ?: charDef.baseSkills
+                    val isSelected = charDef.id == selectedCharacterId
+                    CharacterCarouselCard(
+                        character = charDef,
+                        skills = skills,
+                        isSelected = isSelected,
+                        showMuscles = expandedMuscleCharId == charDef.id,
+                        showWeight = expandedWeightCharId == charDef.id,
+                        onSelect = { onSelectCharacter(charDef.id) },
+                        onToggleMuscles = {
+                            onSelectCharacter(charDef.id)
+                            expandedMuscleCharId = if (expandedMuscleCharId == charDef.id) null else charDef.id
+                            if (expandedMuscleCharId != null) expandedWeightCharId = null
+                        },
+                        onToggleWeight = {
+                            onSelectCharacter(charDef.id)
+                            expandedWeightCharId = if (expandedWeightCharId == charDef.id) null else charDef.id
+                            if (expandedWeightCharId != null) expandedMuscleCharId = null
+                        }
+                    )
+                }
+            }
+        }
+
+        // 4. Bottom Carousel: Kletterplätze wählen
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
+            SectionHeader(
+                title = "KLETTERPLÄTZE",
+                subtitle = "10 Naturfelsen · Antippen für 3D-Felsansicht & Routenwahl"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                state = cragListState,
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(crags, key = { it.id }) { crag ->
+                    val completed = crag.routes.count { (routeRecords[it.id]?.completedCount ?: 0) > 0 }
+                    CragCarouselCard(
+                        crag = crag,
+                        completedCount = completed,
+                        activeEffSkill = activeSkills.effectiveAverage(activeChar.strengthFactor).roundToInt(),
+                        onClick = { onOpenCrag(crag.id) }
+                    )
+                }
+            }
+        }
+
+        // 5. Compact Recommendation Summary Pill for Active Climber
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SlateSurface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, SlateBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Text(
+                        text = "AKTUELLES NIVEAU · ${activeChar.name.uppercase()}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = Color(activeChar.appearance.accentHex)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        GradePill(label = "Komfort", value = gradeRec.comfortRange, color = GripExcellent, modifier = Modifier.weight(1f))
+                        GradePill(label = "Optimal", value = gradeRec.optimalRange, color = CarabinerGold, modifier = Modifier.weight(1f))
+                        GradePill(label = "Limit", value = gradeRec.challengeRange, color = SafetyOrange, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, subtitle: String) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.2.sp
+            ),
+            color = ChalkWhite
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = SandMuted
+        )
+    }
+}
+
+@Composable
+private fun GradePill(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = color.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.38f)),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+            Text(
+                text = value.removePrefix("UIAA "),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = color,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun CharacterCarouselCard(
+    character: CareerCharacter,
+    skills: CharacterSkills,
+    isSelected: Boolean,
+    showMuscles: Boolean,
+    showWeight: Boolean,
+    onSelect: () -> Unit,
+    onToggleMuscles: () -> Unit,
+    onToggleWeight: () -> Unit
+) {
+    val accent = Color(character.appearance.accentHex)
+    val borderWidth by animateDpAsState(if (isSelected) 2.dp else 1.dp, label = "char_border")
+    val weightKg = skills.bodyWeightKg(character.baseBodyKg, character.heightScale)
+    val muscleKg = skills.muscleMassKg(character.heightScale)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = if (isSelected) SlateCard else SlateSurface.copy(alpha = 0.88f),
+        border = BorderStroke(borderWidth, if (isSelected) accent else SlateBorder),
+        tonalElevation = if (isSelected) 6.dp else 1.dp,
+        modifier = Modifier
+            .width(308.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onSelect)
+            .testTag("character_card_${character.id}")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            // Identity Row
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CharacterAvatarBadge(character = character, accent = accent)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = character.name,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = ChalkWhite
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = accent.copy(alpha = 0.22f)
+                        ) {
+                            Text(
+                                text = character.sex.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${character.heightCm} cm · ${"%.1f".format(weightKg)} kg · ${character.archetype}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SandMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isSelected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = accent,
+                        modifier = Modifier.size(10.dp)
+                    ) {}
+                }
+            }
+
+            Text(
+                text = character.bio,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                color = ChalkWhite.copy(alpha = 0.80f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // Tappable Kraft & Gewicht Quick Pills (min 48dp touch height!)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (showMuscles) accent.copy(alpha = 0.22f) else SlateDeep.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, if (showMuscles) accent else SlateBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onToggleMuscles)
+                        .testTag("toggle_muscles_${character.id}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Column {
+                            Text("Kraft", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+                            Text(
+                                "${skills.muscleAverage.roundToInt()} / 100",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = ChalkWhite
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showMuscles) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = "Muskelgruppen anzeigen",
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (showWeight) CarabinerGold.copy(alpha = 0.18f) else SlateDeep.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, if (showWeight) CarabinerGold else SlateBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onToggleWeight)
+                        .testTag("toggle_weight_${character.id}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.MonitorWeight,
+                                contentDescription = null,
+                                tint = CarabinerGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Column {
+                                Text("Gewicht", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+                                Text(
+                                    "${"%.1f".format(weightKg)} kg",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = ChalkWhite
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (showWeight) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = "Gewichtsdetails anzeigen",
+                            tint = CarabinerGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Expandable 5 Muscle Groups Breakdown
+            AnimatedVisibility(visible = showMuscles) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SlateDeep.copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        MuscleGroup.entries.forEach { group ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = group.shortName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = SandMuted
+                                )
+                                Text(
+                                    text = "${skills.getMuscle(group).roundToInt()}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = accent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable Weight Breakdown (Basis / Muskeln / Fettpolster)
+            AnimatedVisibility(visible = showWeight) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SlateDeep.copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, CarabinerGold.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        WeightPartColumn("Basis", "${"%.1f".format(character.baseBodyKg)} kg", ChalkWhite)
+                        WeightPartColumn("Muskeln", "${"%.1f".format(muscleKg)} kg", GripExcellent)
+                        WeightPartColumn("Fettpolster", "${"%.1f".format(skills.fatKg)} kg", GripModerate)
+                    }
+                }
+            }
+
+            // Compact 7 Active Skills Grid (displayed max always 100)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                SkillBarRow(SkillType.AUSDAUER.displayName, skills.ausdauer, Color(0xFF3FA6C4))
+                SkillBarRow(SkillType.KRAFT.displayName, skills.muscleAverage, accent)
+                SkillBarRow(SkillType.GELENKIGKEIT.displayName, skills.gelenkigkeit, Color(0xFFBA7AE8))
+                SkillBarRow(SkillType.BALANCE.displayName, skills.balance, CarabinerGold)
+                SkillBarRow(SkillType.GRIFFKRAFT.displayName, skills.griffkraft, SafetyOrange)
+                SkillBarRow(SkillType.KONZENTRATION.displayName, skills.konzentration, GripExcellent)
+                SkillBarRow(SkillType.MUT.displayName, skills.mut, Color(0xFFE86A6A))
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeightPartColumn(label: String, value: String, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
+        Text(value, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = color)
+    }
+}
+
+@Composable
+private fun CharacterAvatarBadge(character: CareerCharacter, accent: Color) {
+    val ap = character.appearance
+    val skinColor = Color(ap.skinR, ap.skinG, ap.skinB)
+    val hairColor = Color(ap.hairR, ap.hairG, ap.hairB)
+    val shirtColor = Color(ap.shirtR, ap.shirtG, ap.shirtB)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(listOf(hairColor.copy(alpha = 0.85f), shirtColor.copy(alpha = 0.85f)))
+            )
+            .padding(3.dp)
+            .clip(CircleShape)
+            .background(skinColor)
+    ) {
+        Text(
+            text = character.name.take(2).uppercase(),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+            color = Color(0xFF1A1412)
+        )
+    }
+}
+
+@Composable
+private fun SkillBarRow(label: String, value: Float, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = SandMuted,
+            modifier = Modifier.width(88.dp),
+            maxLines = 1
+        )
+        LinearProgressIndicator(
+            progress = { (value / 100f).coerceIn(0f, 1f) },
+            color = color,
+            trackColor = ChalkWhite.copy(alpha = 0.12f),
+            modifier = Modifier
+                .weight(1f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "${value.roundToInt()}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            ),
+            color = ChalkWhite,
+            modifier = Modifier.width(26.dp)
+        )
+    }
+}
+
+@Composable
+private fun CragCarouselCard(
+    crag: CragArea,
+    completedCount: Int,
+    activeEffSkill: Int,
+    onClick: () -> Unit
+) {
+    val photoStyle = remember(crag.id) { RockPhotoStyles.forCragId(crag.id) }
+    val nature = remember(crag.id) { RockPhotoStyles.natureForCragId(crag.id) }
+    val totalRoutes = crag.routes.size
+    val minRec = crag.routes.minOfOrNull { it.recommendedSkill } ?: 0
+    val maxRec = crag.routes.maxOfOrNull { it.recommendedSkill } ?: 100
+    val fitColor = when {
+        activeEffSkill in (minRec - 6)..(maxRec + 8) -> GripExcellent
+        activeEffSkill < minRec - 6 -> SafetyOrange
+        else -> CarabinerGold
+    }
+    val hasWaterIcon = nature.waterFeature != WaterFeature.NONE || nature.hasWaterfall
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = SlateCard,
+        border = BorderStroke(1.dp, SlateBorder),
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .width(276.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .testTag("crag_card_${crag.id}")
+    ) {
+        Column {
+            // Rock Photo Banner with atmospheric overlay & nature badge
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(172.dp)
+                    .height(112.dp)
             ) {
                 Image(
-                    painter = painterResource(R.drawable.img_crag_hero),
-                    contentDescription = "Felsgriff Karriere",
+                    painter = painterResource(photoStyle.primaryResId),
+                    contentDescription = crag.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -143,704 +757,119 @@ fun CareerHubScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.25f), SlateDeep.copy(alpha = 0.94f))
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.25f),
+                                    SlateCard.copy(alpha = 0.90f)
+                                )
                             )
                         )
+                )
+                // Nature highlight badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SlateDeep.copy(alpha = 0.80f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (hasWaterIcon) Icons.Filled.Water else Icons.Filled.Landscape,
+                            contentDescription = null,
+                            tint = Color(0xFF7AD7F0),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = nature.highlightBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = ChalkWhite
+                        )
+                    }
+                }
+                // UIAA grade range badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = fitColor.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "UIAA ${crag.gradeRange}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = SlateDeep,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                // Crag title overlay at bottom of banner
+                Text(
+                    text = crag.name,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = ChalkWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+
+            // Crag details + progress footer
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = crag.description,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = SandMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "FELSGRIFF",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        color = ChalkWhite
-                    )
-                    IconButton(onClick = onOpenGuide, modifier = Modifier.testTag("career_guide_button")) {
-                        Icon(Icons.Filled.HelpOutline, "Anleitung", tint = ChalkWhite)
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = CarabinerGold) {
-                        Text(
-                            text = "KARRIEREMODUS · ${currentStage.label.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = SlateDeep,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Vom Spielplatz bis zum Outdoor-Profi",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = ChalkWhite
-                    )
-                }
-            }
-        }
-
-        // Training XP Banner if returned from minigame
-        if (trainingBanner != null) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = GripExcellent.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, GripExcellent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clickable(onClick = onDismissBanner)
-                ) {
-                    Text(
-                        text = trainingBanner,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = GripExcellent,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
-                }
-            }
-        }
-
-        // 6-Character Selector Row
-        item {
-            Text(
-                text = "CHARAKTER WÄHLEN (${CareerCatalog.characters.size})",
-                style = MaterialTheme.typography.labelLarge,
-                color = SandMuted,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
-            )
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(CareerCatalog.characters, key = { it.id }) { character ->
-                    CharacterPillCard(
-                        character = character,
-                        selected = character.id == selectedCharacterId,
-                        avgSkill = (careerEntities[character.id]?.toSkills() ?: character.baseSkills).average,
-                        onClick = { onSelectCharacter(character.id) }
-                    )
-                }
-            }
-        }
-
-        // Active Character 7-Skill Panel
-        item {
-            CharacterSkillsCard(
-                character = activeChar,
-                stage = currentStage,
-                skills = skills,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-            )
-        }
-
-        // Quick Actions: Training Lobby, Lizenzen & Free Outdoor Routes
-        item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-            ) {
-                Button(
-                    onClick = onOpenTrainingLobby,
-                    colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.weight(1f).height(52.dp).testTag("open_training_lobby_button")
-                ) {
-                    Icon(Icons.Filled.FitnessCenter, null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Training", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(
-                    onClick = onOpenLicenses,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, if (vorstiegUnlocked) GripExcellent else CarabinerGold),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.weight(1f).height(52.dp).testTag("open_licenses_button")
-                ) {
-                    Icon(
-                        Icons.Filled.VerifiedUser,
-                        null,
-                        tint = if (vorstiegUnlocked) GripExcellent else CarabinerGold,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        "Lizenzen",
-                        color = if (vorstiegUnlocked) GripExcellent else CarabinerGold,
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-                OutlinedButton(
-                    onClick = onOpenFreeRoutes,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, SlateBorder),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.weight(1f).height(52.dp).testTag("open_free_routes_button")
-                ) {
-                    Icon(Icons.Filled.Terrain, null, tint = ChalkWhite, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Kletterplätze", color = ChalkWhite, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-
-        // 5 Career Story Levels
-        item {
-            Text(
-                text = "KARRIERE-LEVEL",
-                style = MaterialTheme.typography.labelLarge,
-                color = SandMuted,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp)
-            )
-        }
-
-        items(CareerCatalog.levels, key = { it.levelNumber }) { lvl ->
-            val unlockedByProgress = FeatureFlags.UNLOCK_ALL_FOR_TESTING || (lvl.levelNumber <= unlockedLevel)
-            val needsBelayExam = !FeatureFlags.UNLOCK_ALL_FOR_TESTING && (
-                (lvl.levelNumber == 4 && unlockedByProgress && !belayExamPassed) ||
-                    (lvl.levelNumber == 5 && unlockedByProgress && !vorstiegUnlocked)
-                )
-            val completed = lvl.levelNumber <= completedLevels
-            CareerLevelCard(
-                level = lvl,
-                unlocked = unlockedByProgress,
-                needsBelayExam = needsBelayExam,
-                completed = completed,
-                onClick = {
-                    when {
-                        needsBelayExam -> onOpenLicenses()
-                        lvl.levelNumber == 3 || lvl.levelNumber == 4 -> onOpenIndoorHallPicker(lvl.levelNumber)
-                        else -> onStartCareerLevel(lvl.levelNumber, null)
-                    }
-                },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun CharacterPillCard(
-    character: CareerCharacter,
-    selected: Boolean,
-    avgSkill: Float,
-    onClick: () -> Unit
-) {
-    val accent = Color(character.appearance.accentHex)
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) SlateSurface else SlateCard,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) CarabinerGold else SlateBorder),
-        modifier = Modifier
-            .width(102.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag("character_card_${character.id}")
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.90f))
-            ) {
-                Text(
-                    text = character.name.take(1),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = ChalkWhite
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(character.name, style = MaterialTheme.typography.labelLarge, color = ChalkWhite)
-            Text(
-                text = "Ø ${avgSkill.roundToInt()}",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (selected) CarabinerGold else SandMuted
-            )
-        }
-    }
-}
-
-@Composable
-private fun CharacterSkillsCard(
-    character: CareerCharacter,
-    stage: LifeStage,
-    skills: CharacterSkills,
-    modifier: Modifier = Modifier
-) {
-    val profile = CharacterVisualProfile.from(character, stage, skills)
-    val heightCm = (profile.heightScale * 176f).roundToInt()
-    val weightKg = skills.bodyWeightKg(profile.heightScale)
-    val muscleKg = skills.muscleMassKg(profile.heightScale)
-    val fatKgScaled = (skills.fatKg * (profile.heightScale * profile.heightScale).coerceIn(0.30f, 1.35f))
-    val baseSkeletonKg = (weightKg - muscleKg - fatKgScaled).coerceAtLeast(10f)
-    var showMuscleDetail by remember { mutableStateOf(false) }
-    var showWeightDetail by remember { mutableStateOf(false) }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = SlateCard,
-        border = BorderStroke(1.dp, SlateBorder),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // Live character figure preview reacting to Age, Height & per-muscle Mass!
-                CharacterGrowthPreview(
-                    profile = profile,
-                    modifier = Modifier
-                        .size(width = 86.dp, height = 114.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SlateDeep)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${character.name} · ${character.archetype}",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = ChalkWhite
-                    )
-                    Text(character.bio, style = MaterialTheme.typography.labelSmall, color = SandMuted)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(shape = RoundedCornerShape(7.dp), color = SlateDeep) {
-                            Text(
-                                text = "$heightCm cm",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = ChalkWhite,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        Surface(shape = RoundedCornerShape(7.dp), color = SlateDeep) {
-                            Text(
-                                text = "${"%.1f".format(weightKg)} kg",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = CarabinerGold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    // Non-selectable live career age badge automatically driven by career progress
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = CarabinerGold.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, CarabinerGold.copy(alpha = 0.55f)),
-                        modifier = Modifier.testTag("career_stage_readonly_badge")
+                        color = if (completedCount == totalRoutes) GripExcellent.copy(alpha = 0.20f) else SlateDeep
                     ) {
                         Text(
-                            text = "Alter: ${stage.label}",
+                            text = "$completedCount / $totalRoutes Routen",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            ),
+                            color = if (completedCount == totalRoutes) GripExcellent else ChalkWhite,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Fels ansehen",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = CarabinerGold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            color = SafetyOrange
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Fels öffnen",
+                            tint = SafetyOrange,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-
-            val rows = SkillType.entries.chunked(2)
-            for (pair in rows) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                ) {
-                    for (skill in pair) {
-                        val isKraft = skill == SkillType.KRAFT
-                        val isGewicht = skill == SkillType.GEWICHT
-                        val value = if (isKraft) skills.muscleAverage else skills[skill]
-                        val displayValue = if (isGewicht) {
-                            "${"%.1f".format(weightKg)} kg"
-                        } else {
-                            "${value.roundToInt()}"
-                        }
-                        val barProgress = if (isGewicht) {
-                            ((weightKg - 15f) / 75f).coerceIn(0.05f, 1f)
-                        } else {
-                            (value / 100f).coerceIn(0f, 1f)
-                        }
-                        val barColor = if (isGewicht) {
-                            if (fatKgScaled <= 4.5f) GripExcellent else if (fatKgScaled <= 8.5f) CarabinerGold else GripModerate
-                        } else when {
-                            value >= 60f -> GripExcellent
-                            value >= 35f -> CarabinerGold
-                            else -> GripModerate
-                        }
-                        val clickableMod = when {
-                            isKraft -> Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showMuscleDetail = !showMuscleDetail }
-                                .testTag("skill_kraft_detail_toggle")
-                            isGewicht -> Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showWeightDetail = !showWeightDetail }
-                                .testTag("skill_weight_detail_toggle")
-                            else -> Modifier
-                        }
-                        Column(
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .then(if (isKraft || isGewicht) Modifier.height(48.dp) else Modifier.padding(vertical = 4.dp))
-                                .then(clickableMod)
-                                .padding(horizontal = if (isKraft || isGewicht) 4.dp else 0.dp)
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = skill.displayName,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            fontWeight = if (isKraft || isGewicht) FontWeight.Bold else FontWeight.Normal
-                                        ),
-                                        color = if (isKraft || isGewicht) ChalkWhite else SandMuted
-                                    )
-                                    if (isKraft || isGewicht) {
-                                        val expanded = if (isKraft) showMuscleDetail else showWeightDetail
-                                        Icon(
-                                            imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                            contentDescription = if (expanded) "Details schließen" else "Details öffnen",
-                                            tint = CarabinerGold,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = displayValue,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                    color = ChalkWhite
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            LinearProgressIndicator(
-                                progress = { barProgress },
-                                color = barColor,
-                                trackColor = SlateDeep,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                            )
-                        }
-                    }
-                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-
-            // Expandable 5-Muscle-Group Detail Breakdown
-            AnimatedVisibility(visible = showMuscleDetail) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SlateDeep,
-                    border = BorderStroke(1.dp, CarabinerGold.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .testTag("muscle_groups_detail_card")
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            text = "MUSKELGRUPPEN (KRAFT-DETAIL)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
-                            color = CarabinerGold
-                        )
-                        MuscleGroup.entries.forEach { group ->
-                            val mv = skills.getMuscle(group)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(group.displayName, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = ChalkWhite)
-                                    Text("${mv.roundToInt()}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = CarabinerGold)
-                                }
-                                LinearProgressIndicator(
-                                    progress = { (mv / 100f).coerceIn(0f, 1f) },
-                                    color = when {
-                                        mv >= 60f -> GripExcellent
-                                        mv >= 35f -> CarabinerGold
-                                        else -> GripModerate
-                                    },
-                                    trackColor = SlateCard,
-                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Expandable Weight Composition Detail Breakdown (Skeleton + Muscle + Fat in kg)
-            AnimatedVisibility(visible = showWeightDetail) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SlateDeep,
-                    border = BorderStroke(1.dp, SlateBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .testTag("weight_detail_card")
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp)
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                            Text("Basis", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
-                            Text("${"%.1f".format(baseSkeletonKg)} kg", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = ChalkWhite)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                            Text("Muskeln", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
-                            Text("+${"%.1f".format(muscleKg)} kg", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = GripExcellent)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                            Text("Fettpolster", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SandMuted)
-                            Text("+${"%.1f".format(fatKgScaled)} kg", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = if (fatKgScaled > 7f) GripModerate else CarabinerGold)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CharacterGrowthPreview(
-    profile: CharacterVisualProfile,
-    modifier: Modifier = Modifier
-) {
-    val app = profile.appearance
-    val stage = profile.lifeStage
-    val hs = profile.heightScale.coerceIn(0.58f, 1.14f)
-    val muscle = profile.muscleScale.coerceIn(0.62f, 1.48f)
-
-    val skin = Color(app.skinR, app.skinG, app.skinB)
-    val hair = Color(app.hairR, app.hairG, app.hairB)
-    val stageShirt = when (stage) {
-        LifeStage.CHILD_6 -> Color(0xFF388E3C)
-        LifeStage.CHILD_10 -> Color(0xFF2E70C7)
-        LifeStage.ADULT_PRO -> Color(0xFFE06B24)
-        else -> Color(app.shirtR, app.shirtG, app.shirtB)
-    }
-    val shirt = if (stage.isSwimwear) skin else stageShirt
-    val pants = if (stage.isSwimwear) stageShirt else Color(0xFF343840)
-    val shoe = if (stage.isSwimwear) skin else Color(app.shoeR, app.shoeG, app.shoeB)
-
-    Canvas(modifier = modifier) {
-        val cx = size.width * 0.5f
-        val groundY = size.height * 0.90f
-        // Subtle height ruler ticks on the right edge
-        for (tick in 1..4) {
-            val ty = groundY - size.height * 0.18f * tick
-            drawLine(
-                color = Color.White.copy(alpha = 0.12f),
-                start = Offset(size.width * 0.80f, ty),
-                end = Offset(size.width * 0.93f, ty),
-                strokeWidth = 2f
-            )
-        }
-        drawLine(
-            color = Color.White.copy(alpha = 0.22f),
-            start = Offset(size.width * 0.14f, groundY),
-            end = Offset(size.width * 0.86f, groundY),
-            strokeWidth = 3f,
-            cap = StrokeCap.Round
-        )
-
-        val figH = size.height * 0.72f * (hs / 1.06f)
-        val upperArmBulk = (0.58f + profile.upperArmScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
-        val forearmBulk = (0.58f + profile.forearmScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
-        val thighBulk = (0.58f + profile.thighScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
-        val calfBulk = (0.58f + profile.calfScale.coerceIn(0.62f, 1.50f) * 0.42f) * (0.72f + hs * 0.28f)
-        val coreBulk = profile.coreScale.coerceIn(0.62f, 1.55f)
-        val shoulderW = figH * 0.34f * (0.64f + muscle * 0.38f)
-        val hipW = figH * 0.23f * (0.74f + coreBulk * 0.24f)
-        val headR = figH * 0.115f * stage.headScale
-
-        val footY = groundY - 2f
-        val hipY = footY - figH * 0.44f
-        val kneeY = (hipY + footY) * 0.52f
-        val shoulderY = hipY - figH * 0.30f
-        val headY = shoulderY - headR * 1.15f
-
-        val thighStroke = 6.8f * thighBulk
-        val calfStroke = 5.8f * calfBulk
-        val upperArmStroke = 5.8f * upperArmBulk
-        val forearmStroke = 4.9f * forearmBulk
-        val legSep = hipW * 0.55f
-
-        // Legs (thigh + calf scaled independently!)
-        drawLine(pants, Offset(cx - legSep, hipY), Offset(cx - legSep * 1.08f, kneeY), thighStroke, StrokeCap.Round)
-        drawLine(pants, Offset(cx - legSep * 1.08f, kneeY), Offset(cx - legSep * 1.15f, footY - 4f), calfStroke, StrokeCap.Round)
-        drawLine(pants, Offset(cx + legSep, hipY), Offset(cx + legSep * 1.08f, kneeY), thighStroke, StrokeCap.Round)
-        drawLine(pants, Offset(cx + legSep * 1.08f, kneeY), Offset(cx + legSep * 1.15f, footY - 4f), calfStroke, StrokeCap.Round)
-        // Shoes / bare feet
-        drawCircle(shoe, calfStroke * 0.68f, Offset(cx - legSep * 1.18f, footY - 2f))
-        drawCircle(shoe, calfStroke * 0.68f, Offset(cx + legSep * 1.18f, footY - 2f))
-
-        // Arms (upper arm + forearm scaled independently!)
-        val elbowY = shoulderY + figH * 0.16f
-        val handY = hipY + figH * 0.04f
-        val sleeveColor = if (stage.isSwimwear) skin else shirt
-        drawLine(sleeveColor, Offset(cx - shoulderW * 0.52f, shoulderY + 3f), Offset(cx - shoulderW * 0.72f, elbowY), upperArmStroke * 1.06f, StrokeCap.Round)
-        drawLine(skin, Offset(cx - shoulderW * 0.72f, elbowY), Offset(cx - shoulderW * 0.60f, handY), forearmStroke * 0.96f, StrokeCap.Round)
-        drawLine(sleeveColor, Offset(cx + shoulderW * 0.52f, shoulderY + 3f), Offset(cx + shoulderW * 0.72f, elbowY), upperArmStroke * 1.06f, StrokeCap.Round)
-        drawLine(skin, Offset(cx + shoulderW * 0.72f, elbowY), Offset(cx + shoulderW * 0.60f, handY), forearmStroke * 0.96f, StrokeCap.Round)
-
-        // Torso
-        val torsoW = shoulderW * (0.86f + coreBulk * 0.16f).coerceIn(0.88f, 1.18f)
-        drawRoundRect(
-            color = shirt,
-            topLeft = Offset(cx - torsoW * 0.5f, shoulderY),
-            size = Size(torsoW, (hipY - shoulderY) * 1.06f),
-            cornerRadius = CornerRadius(10f, 10f)
-        )
-        // Swim trunks / climbing shorts band
-        drawRoundRect(
-            color = pants,
-            topLeft = Offset(cx - hipW * 0.56f, hipY - 5f),
-            size = Size(hipW * 1.12f, figH * 0.11f),
-            cornerRadius = CornerRadius(6f, 6f)
-        )
-        // Climbing Harness (Teen 16 & Pro)
-        if (stage.wearsHarness) {
-            drawRect(
-                color = Color(0xFF1A1E24),
-                topLeft = Offset(cx - hipW * 0.60f, hipY - 6f),
-                size = Size(hipW * 1.20f, 6f)
-            )
-            drawCircle(CarabinerGold, 3.5f, Offset(cx, hipY - 3f))
-        }
-
-        // Head, hair & optional alpine helmet (Pro)
-        drawCircle(skin, headR, Offset(cx, headY))
-        drawArc(
-            color = hair,
-            startAngle = 180f,
-            sweepAngle = 180f,
-            useCenter = true,
-            topLeft = Offset(cx - headR * 1.03f, headY - headR * 1.06f),
-            size = Size(headR * 2.06f, headR * 1.55f)
-        )
-        if (stage.wearsHelmet) {
-            drawArc(
-                color = Color(0xFFECEEE8),
-                startAngle = 180f,
-                sweepAngle = 180f,
-                useCenter = true,
-                topLeft = Offset(cx - headR * 1.18f, headY - headR * 1.22f),
-                size = Size(headR * 2.36f, headR * 1.65f)
-            )
-            drawLine(
-                color = SafetyOrange,
-                start = Offset(cx, headY - headR * 1.20f),
-                end = Offset(cx, headY - headR * 0.48f),
-                strokeWidth = 3f,
-                cap = StrokeCap.Round
-            )
-        }
-    }
-}
-
-
-@Composable
-private fun CareerLevelCard(
-    level: CareerLevelDef,
-    unlocked: Boolean,
-    needsBelayExam: Boolean,
-    completed: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (unlocked) SlateCard else SlateCard.copy(alpha = 0.50f),
-        border = BorderStroke(
-            1.dp,
-            when {
-                completed -> GripExcellent.copy(alpha = 0.7f)
-                needsBelayExam -> CarabinerGold.copy(alpha = 0.85f)
-                unlocked -> SlateBorder
-                else -> SlateBorder.copy(alpha = 0.35f)
-            }
-        ),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = unlocked, onClick = onClick)
-            .testTag("career_level_${level.levelNumber}")
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(14.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        when {
-                            completed -> GripExcellent.copy(alpha = 0.22f)
-                            needsBelayExam -> CarabinerGold.copy(alpha = 0.20f)
-                            unlocked -> SafetyOrange.copy(alpha = 0.20f)
-                            else -> SlateDeep
-                        }
-                    )
-            ) {
-                if (completed) {
-                    Icon(Icons.Filled.CheckCircle, null, tint = GripExcellent)
-                } else if (!unlocked || needsBelayExam) {
-                    Icon(Icons.Filled.Lock, null, tint = if (needsBelayExam) CarabinerGold else SandMuted)
-                } else {
-                    Text(
-                        text = "L${level.levelNumber}",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = SafetyOrange
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(level.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = if (unlocked) ChalkWhite else SandMuted)
-                Text(
-                    text = if (needsBelayExam) "Vorstiegschein erforderlich!" else level.locationLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CarabinerGold
-                )
-                Text(
-                    text = if (needsBelayExam) "Tippen zum Öffnen von Lizenzen & Prüfungen" else level.subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SandMuted
-                )
-            }
-            if (unlocked) {
-                Icon(Icons.Filled.PlayArrow, "Starten", tint = if (needsBelayExam) CarabinerGold else ChalkWhite)
             }
         }
     }

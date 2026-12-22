@@ -5,24 +5,21 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.CareerCharacterEntity
 import com.example.data.CareerRepository
-import com.example.data.IndoorRoutes
 import com.example.data.RouteCatalog
 import com.example.data.RouteProgressRepository
 import com.example.data.RouteRecord
 import com.example.engine.ClimbingPhysicsEngine
-import com.example.engine3d.EnvironmentRenderer
 import com.example.engine3d.GripMapStorage
 import com.example.engine3d.RockSurfaceField
 import com.example.model.CareerCatalog
-import com.example.model.CareerLevelDef
 import com.example.model.CharacterSkills
 import com.example.model.CharacterVisualProfile
+import com.example.model.ClimbPhase
 import com.example.model.ClimbTrainingReport
 import com.example.model.ClimbingEvent
 import com.example.model.ClimbingRoute
+import com.example.model.CragArea
 import com.example.model.EnvironmentTheme
-import com.example.model.FeatureFlags
-import com.example.model.LifeStage
 import com.example.model.LimbType
 import com.example.model.PhysicsSnapshot
 import com.example.model.SkillType
@@ -39,24 +36,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
-    data object CareerHub : AppScreen
-    data object Licenses : AppScreen
-    data object RouteMenu : AppScreen
+    data object Home : AppScreen
+    data class CragPicker(val cragId: String) : AppScreen
+    data class Climbing(val routeId: String, val cragId: String) : AppScreen
     data object TrainingLobby : AppScreen
     data object TrainingSlackline : AppScreen
     data object TrainingReaction : AppScreen
     data object TrainingTreadmill : AppScreen
-    data object TrainingLeadBelay : AppScreen
-    data class IndoorHallPicker(
-        val levelNumber: Int? = null,
-        val isBoulder: Boolean = false
-    ) : AppScreen
-    data class Climbing(
-        val routeId: String,
-        val careerLevelNumber: Int? = null,
-        val isBoulderTraining: Boolean = false,
-        val indoorRouteId: String? = null
-    ) : AppScreen
 }
 
 class ClimbingViewModel(
@@ -65,6 +51,7 @@ class ClimbingViewModel(
     private val gripMapStorage: GripMapStorage? = null
 ) : ViewModel() {
 
+    val crags: List<CragArea> = RouteCatalog.crags
     val routes: List<ClimbingRoute> = RouteCatalog.allRoutes
 
     val routeRecords: StateFlow<Map<String, RouteRecord>> = repository.allRecords
@@ -78,7 +65,7 @@ class ClimbingViewModel(
     private val _selectedCharacterId = MutableStateFlow(CareerCatalog.characters.first().id)
     val selectedCharacterId: StateFlow<String> = _selectedCharacterId.asStateFlow()
 
-    private val _screen = MutableStateFlow<AppScreen>(AppScreen.CareerHub)
+    private val _screen = MutableStateFlow<AppScreen>(AppScreen.Home)
     val screen: StateFlow<AppScreen> = _screen.asStateFlow()
 
     private val _showGuide = MutableStateFlow(false)
@@ -90,8 +77,8 @@ class ClimbingViewModel(
     private val _isNewBest = MutableStateFlow(false)
     val isNewBest: StateFlow<Boolean> = _isNewBest.asStateFlow()
 
-    private val _activeCareerLevel = MutableStateFlow<CareerLevelDef?>(null)
-    val activeCareerLevel: StateFlow<CareerLevelDef?> = _activeCareerLevel.asStateFlow()
+    private val _isFirstAscentRun = MutableStateFlow(false)
+    val isFirstAscentRun: StateFlow<Boolean> = _isFirstAscentRun.asStateFlow()
 
     private val _activeVisualProfile = MutableStateFlow<CharacterVisualProfile?>(null)
     val activeVisualProfile: StateFlow<CharacterVisualProfile?> = _activeVisualProfile.asStateFlow()
@@ -99,12 +86,21 @@ class ClimbingViewModel(
     private val _showGripHeatmap = MutableStateFlow(false)
     val showGripHeatmap: StateFlow<Boolean> = _showGripHeatmap.asStateFlow()
 
-    // Smooth continuous touch-drag camera orbit angles (Yaw: -72..72 deg, Pitch: -35..42 deg)
     private val _orbitYawDeg = MutableStateFlow(0f)
     val orbitYawDeg: StateFlow<Float> = _orbitYawDeg.asStateFlow()
 
     private val _orbitPitchDeg = MutableStateFlow(0f)
     val orbitPitchDeg: StateFlow<Float> = _orbitPitchDeg.asStateFlow()
+
+    // 3D Crag Route Picker state
+    private val _cragSelectedRouteId = MutableStateFlow<String?>(null)
+    val cragSelectedRouteId: StateFlow<String?> = _cragSelectedRouteId.asStateFlow()
+
+    private val _cragPanX = MutableStateFlow(14.5f)
+    val cragPanX: StateFlow<Float> = _cragPanX.asStateFlow()
+
+    private val _cragZoom = MutableStateFlow(1.0f)
+    val cragZoom: StateFlow<Float> = _cragZoom.asStateFlow()
 
     private val _lastTrainingBanner = MutableStateFlow<String?>(null)
     val lastTrainingBanner: StateFlow<String?> = _lastTrainingBanner.asStateFlow()
@@ -124,41 +120,12 @@ class ClimbingViewModel(
     val events: SharedFlow<ClimbingEvent> = _events.asSharedFlow()
 
     private var summitSavedForRun = false
+    private var runBeforeSkills: CharacterSkills? = null
 
     fun currentSkills(charId: String = _selectedCharacterId.value): CharacterSkills {
         val entity = careerEntities.value[charId]
         return entity?.toSkills() ?: CareerCatalog.characterById(charId).baseSkills
     }
-
-    fun currentUnlockedLevel(charId: String = _selectedCharacterId.value): Int {
-        return careerEntities.value[charId]?.unlockedLevel ?: 1
-    }
-
-    fun currentCompletedLevels(charId: String = _selectedCharacterId.value): Int {
-        return careerEntities.value[charId]?.completedLevels ?: 0
-    }
-
-    fun isVorstiegUnlocked(charId: String = _selectedCharacterId.value): Boolean {
-        if (FeatureFlags.UNLOCK_ALL_FOR_TESTING) return true
-        val e = careerEntities.value[charId] ?: return false
-        return e.vorstiegUnlocked || (e.belayExamPassed && e.leadClipExamPassed)
-    }
-
-    fun isBelayExamPassed(charId: String = _selectedCharacterId.value): Boolean =
-        FeatureFlags.UNLOCK_ALL_FOR_TESTING || (careerEntities.value[charId]?.belayExamPassed ?: false)
-
-    fun isLeadClipExamPassed(charId: String = _selectedCharacterId.value): Boolean =
-        careerEntities.value[charId]?.leadClipExamPassed ?: false
-
-    fun markBelayExamPassedForActive() {
-        val charId = _selectedCharacterId.value
-        viewModelScope.launch {
-            careerRepository.markBelayExamPassed(charId)
-        }
-        _lastTrainingBanner.value = "Prüfung 1 bestanden: Sicherung (Mammut Smart)! Starte jetzt Prüfung 2."
-    }
-
-    fun unlockVorstiegForActive() = markBelayExamPassedForActive()
 
     init {
         viewModelScope.launch {
@@ -180,26 +147,63 @@ class ClimbingViewModel(
         }
     }
 
-    fun openRouteMenu() {
-        _screen.value = AppScreen.RouteMenu
+    fun openHome() {
+        _screen.value = AppScreen.Home
     }
 
-    fun openCareerHub() {
-        _activeCareerLevel.value = null
-        _screen.value = AppScreen.CareerHub
+    fun openCragPicker(cragId: String, focusRouteId: String? = null) {
+        val crag = crags.firstOrNull { it.id == cragId } ?: crags.first()
+        val chosen = crag.routes.firstOrNull { it.id == focusRouteId } ?: crag.routes.first()
+        val char = CareerCatalog.characterById(_selectedCharacterId.value)
+        val skills = currentSkills(char.id)
+        val visual = CharacterVisualProfile.from(char, skills)
+
+        val field = RockSurfaceField(chosen)
+        gripMapStorage?.loadInto(chosen.id, field)
+
+        _activeVisualProfile.value = visual
+        _cragSelectedRouteId.value = chosen.id
+        _cragPanX.value = chosen.bolts.firstOrNull()?.x ?: 14.5f
+        _cragZoom.value = 1.0f
+        _orbitYawDeg.value = 0f
+        _orbitPitchDeg.value = 4f
+
+        engine.reset(
+            newRoute = chosen,
+            existingSurface = field,
+            environment = EnvironmentTheme.OUTDOOR_CRAG,
+            hasRope = true,
+            hasClippingUI = false,
+            showClipTutorialOverlay = false,
+            skills = skills,
+            heightScale = visual.heightScale,
+            isTopRope = false,
+            activeIndoorRouteId = null,
+            strengthFactor = char.strengthFactor,
+            baseBodyKg = char.baseBodyKg,
+            isFirstAscent = (routeRecords.value[chosen.id]?.completedCount ?: 0) == 0
+        )
+        _surfaceField.value = field
+        _snapshot.value = engine.snapshot()
+        _screen.value = AppScreen.CragPicker(crag.id)
     }
 
-    fun openLicenses() {
-        _screen.value = AppScreen.Licenses
+    fun selectRouteOnCrag(routeId: String) {
+        val currentPicker = _screen.value as? AppScreen.CragPicker ?: return
+        val crag = crags.firstOrNull { it.id == currentPicker.cragId } ?: return
+        val rt = crag.routes.firstOrNull { it.id == routeId } ?: return
+        _cragSelectedRouteId.value = rt.id
+        _cragPanX.value = rt.bolts.firstOrNull()?.x ?: _cragPanX.value
     }
 
-    fun launchLeadClipExam() {
-        if (!FeatureFlags.UNLOCK_ALL_FOR_TESTING && !isBelayExamPassed()) {
-            _lastTrainingBanner.value = "Absolviere zuerst Prüfung 1 (Sichern mit dem Mammut Smart)!"
-            _screen.value = AppScreen.Licenses
-            return
-        }
-        startCareerLevel(4, "green")
+    fun panCragBy(deltaX: Float, deltaPitchDeg: Float) {
+        val maxW = _surfaceField.value.worldWidth
+        _cragPanX.value = (_cragPanX.value + deltaX).coerceIn(1.8f, (maxW - 1.8f).coerceAtLeast(1.8f))
+        _orbitPitchDeg.value = (_orbitPitchDeg.value + deltaPitchDeg).coerceIn(-12f, 26f)
+    }
+
+    fun zoomCragBy(factor: Float) {
+        _cragZoom.value = (_cragZoom.value * factor).coerceIn(0.65f, 2.0f)
     }
 
     fun openTrainingLobby() {
@@ -209,11 +213,6 @@ class ClimbingViewModel(
     fun openTrainingMinigame(target: AppScreen) {
         _lastTrainingBanner.value = null
         _screen.value = target
-    }
-
-    fun openIndoorHallPicker(levelNumber: Int?, isBoulder: Boolean = false) {
-        _lastTrainingBanner.value = null
-        _screen.value = AppScreen.IndoorHallPicker(levelNumber = levelNumber, isBoulder = isBoulder)
     }
 
     fun dismissTrainingBanner() {
@@ -233,117 +232,24 @@ class ClimbingViewModel(
         _lastTrainingBanner.value = "$label (+${"%.1f".format(clamped)} ${skill.displayName})"
     }
 
-    fun startCareerLevel(levelNumber: Int, indoorRouteId: String? = null) {
-        val def = CareerCatalog.levelByNumber(levelNumber)
-        val baseRoute = RouteCatalog.getRoute(def.routeId)
-        val isIndoor = EnvironmentRenderer.isIndoor(def.environment)
-        val chosenIndoorId = if (isIndoor) (indoorRouteId ?: "green") else null
-        val route = if (chosenIndoorId != null) {
-            val indoorDef = IndoorRoutes.byId(chosenIndoorId)
-            val laneX = indoorDef.startCenterX
-            baseRoute.copy(
-                holds = IndoorRoutes.buildHoldsForHeight(indoorDef, baseRoute.heightMeters),
-                bolts = baseRoute.bolts.map { it.copy(x = laneX) }
-            )
-        } else baseRoute
-
-        val char = CareerCatalog.characterById(_selectedCharacterId.value)
-        val skills = currentSkills(char.id)
-        val visual = CharacterVisualProfile.from(char, def.lifeStage, skills)
-
-        val field = RockSurfaceField(route)
-        summitSavedForRun = false
-        _lastTrainingReport.value = null
-        _isNewBest.value = false
-        _showFirstTip.value = true
-        _orbitYawDeg.value = 0f
-        _orbitPitchDeg.value = 0f
-        _activeCareerLevel.value = def
-        _activeVisualProfile.value = visual
-
-        engine.reset(
-            newRoute = route,
-            existingSurface = field,
-            environment = def.environment,
-            hasRope = def.hasRope,
-            hasClippingUI = def.hasClippingUI,
-            showClipTutorialOverlay = def.showClipTutorialOverlay,
-            skills = skills,
-            heightScale = visual.heightScale,
-            isTopRope = (def.goalMode == com.example.model.LevelGoalMode.INDOOR_TOPROPE),
-            activeIndoorRouteId = chosenIndoorId
-        )
-        _surfaceField.value = field
-        _snapshot.value = engine.snapshot()
-        _screen.value = AppScreen.Climbing(route.id, careerLevelNumber = def.levelNumber, indoorRouteId = chosenIndoorId)
-    }
-
-    fun startBoulderTraining(indoor: Boolean, indoorRouteId: String? = null) {
-        val routeId = if (indoor) "boulder_indoor" else "boulder_outdoor"
-        val env = if (indoor) EnvironmentTheme.INDOOR_GYM else EnvironmentTheme.OUTDOOR_CRAG
-        val baseRoute = RouteCatalog.getRoute(routeId)
-        val chosenIndoorId = if (indoor) (indoorRouteId ?: "green") else null
-        val route = if (chosenIndoorId != null) {
-            val indoorDef = IndoorRoutes.byId(chosenIndoorId)
-            val laneX = indoorDef.startCenterX
-            baseRoute.copy(
-                holds = IndoorRoutes.buildHoldsForHeight(indoorDef, baseRoute.heightMeters),
-                bolts = baseRoute.bolts.map { it.copy(x = laneX) }
-            )
-        } else baseRoute
-
-        val char = CareerCatalog.characterById(_selectedCharacterId.value)
-        val skills = currentSkills(char.id)
-        val stage = if (currentUnlockedLevel(char.id) >= 5) LifeStage.ADULT_PRO else LifeStage.TEEN_16
-        val visual = CharacterVisualProfile.from(char, stage, skills)
-
-        val field = RockSurfaceField(route)
-        summitSavedForRun = false
-        _lastTrainingReport.value = null
-        _isNewBest.value = false
-        _showFirstTip.value = false
-        _orbitYawDeg.value = 0f
-        _orbitPitchDeg.value = 0f
-        _activeCareerLevel.value = null
-        _activeVisualProfile.value = visual
-
-        engine.reset(
-            newRoute = route,
-            existingSurface = field,
-            environment = env,
-            hasRope = false,
-            hasClippingUI = false,
-            showClipTutorialOverlay = false,
-            skills = skills,
-            heightScale = visual.heightScale,
-            isTopRope = false,
-            activeIndoorRouteId = chosenIndoorId
-        )
-        _surfaceField.value = field
-        _snapshot.value = engine.snapshot()
-        _screen.value = AppScreen.Climbing(route.id, careerLevelNumber = null, isBoulderTraining = true, indoorRouteId = chosenIndoorId)
-    }
-
     fun startRoute(routeId: String) {
-        if (!FeatureFlags.UNLOCK_ALL_FOR_TESTING && !isVorstiegUnlocked()) {
-            _lastTrainingBanner.value = "Vorstiegschein erforderlich! Bestehe beide Prüfungen unter Lizenzen."
-            _screen.value = AppScreen.Licenses
-            return
-        }
         val route = RouteCatalog.getRoute(routeId)
         val char = CareerCatalog.characterById(_selectedCharacterId.value)
         val skills = currentSkills(char.id)
-        val visual = CharacterVisualProfile.from(char, LifeStage.ADULT_PRO, skills)
+        val visual = CharacterVisualProfile.from(char, skills)
+        val firstAscent = (routeRecords.value[route.id]?.completedCount ?: 0) == 0
 
         val field = RockSurfaceField(route)
         gripMapStorage?.loadInto(route.id, field)
 
         summitSavedForRun = false
+        runBeforeSkills = skills
         _lastTrainingReport.value = null
         _isNewBest.value = false
+        _isFirstAscentRun.value = firstAscent
+        _showFirstTip.value = true
         _orbitYawDeg.value = 0f
         _orbitPitchDeg.value = 0f
-        _activeCareerLevel.value = null
         _activeVisualProfile.value = visual
 
         engine.reset(
@@ -356,71 +262,123 @@ class ClimbingViewModel(
             skills = skills,
             heightScale = visual.heightScale,
             isTopRope = false,
-            activeIndoorRouteId = null
+            activeIndoorRouteId = null,
+            strengthFactor = char.strengthFactor,
+            baseBodyKg = char.baseBodyKg,
+            isFirstAscent = firstAscent
         )
         _surfaceField.value = field
         _snapshot.value = engine.snapshot()
-        _screen.value = AppScreen.Climbing(route.id)
+        _screen.value = AppScreen.Climbing(route.id, route.cragId)
         viewModelScope.launch {
             repository.recordAttempt(route.id)
         }
     }
 
-    private fun savePartialClimbTrainingIfEarned() {
+    private fun finalizeAndPersistReport(isSummit: Boolean, recordAsSummit: Boolean = isSummit) {
         if (summitSavedForRun) return
-        val report = engine.buildTrainingReport(isSummit = false)
-        if (!report.hasEarnedProgress) return
         summitSavedForRun = true
-        val charId = _selectedCharacterId.value
-        val gains = report.skillGains
-        viewModelScope.launch {
-            careerRepository.applySkillGains(
-                characterId = charId,
-                gains = gains,
-                muscleGains = report.muscleGains,
-                fatDeltaKg = report.fatDeltaKg
-            )
+        val char = CareerCatalog.characterById(_selectedCharacterId.value)
+        val before = runBeforeSkills ?: currentSkills(char.id)
+        val baseReport = engine.buildTrainingReport(isSummit = isSummit)
+
+        // Compute exact projected after-skills snapshot for Vorher → Nachher evaluation view
+        var after = before
+        if (baseReport.hasEarnedProgress) {
+            for ((skill, delta) in baseReport.skillGains) {
+                if (delta > 0f && skill != SkillType.KRAFT && skill != SkillType.GEWICHT) {
+                    after = after.add(skill, delta, char.baseBodyKg, char.heightScale)
+                } else if (delta > 0f && skill == SkillType.KRAFT && baseReport.muscleGains.isEmpty()) {
+                    after = after.add(skill, delta, char.baseBodyKg, char.heightScale)
+                }
+            }
+            for ((group, delta) in baseReport.muscleGains) {
+                if (delta > 0f) {
+                    after = after.addMuscle(group, delta, char.baseBodyKg, char.heightScale)
+                }
+            }
+            if (baseReport.fatDeltaKg != 0f) {
+                after = after.adjustFat(baseReport.fatDeltaKg, char.baseBodyKg, char.heightScale)
+            }
         }
-        _lastTrainingReport.value = report
-        _lastTrainingBanner.value =
-            "Training (${report.routeName}): Bew. ${report.movementScore}% · Anstr. ${report.effortScore}% · Mut ${report.courageScore}% · Ausd. ${report.enduranceScore}% · Dehn. ${report.stretchScore}% (+${"%.1f".format(report.totalGain)})"
+        val enriched = baseReport.copy(
+            beforeSkills = before,
+            afterSkills = after,
+            isFirstAscent = baseReport.isFirstAscent || _isFirstAscentRun.value
+        )
+        _lastTrainingReport.value = enriched
+
+        val snap = engine.snapshot()
+        val charId = _selectedCharacterId.value
+        viewModelScope.launch {
+            if (baseReport.hasEarnedProgress) {
+                careerRepository.applySkillGains(
+                    characterId = charId,
+                    gains = enriched.skillGains,
+                    muscleGains = enriched.muscleGains,
+                    fatDeltaKg = enriched.fatDeltaKg
+                )
+            }
+            if (recordAsSummit) {
+                val (newBest, firstAsc) = repository.recordSummit(snap.route.id, snap.elapsedMs, snap.falls)
+                _isNewBest.value = newBest
+                _isFirstAscentRun.value = firstAsc
+                _lastTrainingReport.value = _lastTrainingReport.value?.copy(isFirstAscent = firstAsc)
+            }
+        }
+    }
+
+    fun skipLowering() {
+        engine.skipLoweringToSummary()
+        _snapshot.value = engine.snapshot()
+        if (!summitSavedForRun) {
+            finalizeAndPersistReport(isSummit = _isFirstAscentRun.value || engine.snapshot().altitudeMeters >= engine.snapshot().route.anchorBolt.y - 1.2f)
+        }
     }
 
     fun restartCurrentRoute() {
-        savePartialClimbTrainingIfEarned()
         val climbing = _screen.value as? AppScreen.Climbing ?: return
-        when {
-            climbing.careerLevelNumber != null -> startCareerLevel(climbing.careerLevelNumber, climbing.indoorRouteId)
-            climbing.isBoulderTraining -> startBoulderTraining(climbing.routeId == "boulder_indoor", climbing.indoorRouteId)
-            else -> startRoute(climbing.routeId)
+        if (!summitSavedForRun) {
+            finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
         }
+        startRoute(climbing.routeId)
     }
 
     fun startNextRoute() {
         val climbing = _screen.value as? AppScreen.Climbing ?: return
-        if (climbing.careerLevelNumber != null) {
-            val nextLvl = climbing.careerLevelNumber + 1
-            if (nextLvl <= 5) {
-                startCareerLevel(nextLvl)
-            } else {
-                openCareerHub()
-            }
-        } else if (climbing.isBoulderTraining) {
-            openTrainingLobby()
-        } else {
-            val idx = routes.indexOfFirst { it.id == climbing.routeId }
-            val next = routes.getOrNull(idx + 1) ?: routes.first()
-            startRoute(next.id)
-        }
+        val crag = crags.firstOrNull { it.id == climbing.cragId }
+        val pool = crag?.routes ?: routes
+        val idx = pool.indexOfFirst { it.id == climbing.routeId }
+        val next = pool.getOrNull(idx + 1) ?: pool.first()
+        startRoute(next.id)
     }
 
     fun backFromClimbing() {
-        savePartialClimbTrainingIfEarned()
         val climbing = _screen.value as? AppScreen.Climbing
-        when {
-            climbing?.careerLevelNumber != null -> openCareerHub()
-            climbing?.isBoulderTraining == true -> openTrainingLobby()
-            else -> openRouteMenu()
+        val snap = engine.snapshot()
+        // If mid-climb with earned altitude, lower gracefully or return to 3D crag picker
+        if (!summitSavedForRun && snap.phase == ClimbPhase.CLIMBING && snap.altitudeMeters >= 2.2f) {
+            engine.startLowering(fromSummit = false, firstAscent = false)
+            finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
+            _snapshot.value = engine.snapshot()
+            return
+        }
+        if (!summitSavedForRun && snap.phase == ClimbPhase.CLIMBING) {
+            finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
+        }
+        if (climbing != null) {
+            openCragPicker(climbing.cragId, focusRouteId = climbing.routeId)
+        } else {
+            openHome()
+        }
+    }
+
+    fun returnToCragFromSummary() {
+        val climbing = _screen.value as? AppScreen.Climbing
+        if (climbing != null) {
+            openCragPicker(climbing.cragId, focusRouteId = climbing.routeId)
+        } else {
+            openHome()
         }
     }
 
@@ -509,39 +467,12 @@ class ClimbingViewModel(
         for (event in emitted) {
             _events.tryEmit(event)
             if (event is ClimbingEvent.SummitReached && !summitSavedForRun) {
-                summitSavedForRun = true
-                val report = engine.buildTrainingReport(isSummit = true)
-                _lastTrainingReport.value = report
-                val climbing = _screen.value as? AppScreen.Climbing
-                val charId = _selectedCharacterId.value
-                viewModelScope.launch {
-                    careerRepository.applySkillGains(
-                        characterId = charId,
-                        gains = report.skillGains,
-                        muscleGains = report.muscleGains,
-                        fatDeltaKg = report.fatDeltaKg
-                    )
-                    when {
-                        climbing?.careerLevelNumber != null -> {
-                            careerRepository.completeCareerLevel(charId, climbing.careerLevelNumber, grantFlatBonus = false)
-                            if (climbing.careerLevelNumber == 4) {
-                                careerRepository.markLeadClipExamPassed(charId)
-                                _lastTrainingBanner.value = "Vorstiegschein komplett bestanden! Alle Vorstieg-Routen sind frei!"
-                            } else {
-                                _lastTrainingBanner.value = "Level ${climbing.careerLevelNumber} abgeschlossen · +${"%.1f".format(report.totalGain)} Skill-Punkte!"
-                            }
-                            _isNewBest.value = true
-                        }
-                        climbing?.isBoulderTraining == true -> {
-                            _lastTrainingBanner.value = "Bouldern bewertet (Ø ${report.overallScore}%) · +${"%.1f".format(report.totalGain)} Skill-Punkte!"
-                        }
-                        else -> {
-                            val best = repository.recordSummit(snap.route.id, snap.elapsedMs, snap.falls)
-                            _isNewBest.value = best
-                            _lastTrainingBanner.value = "Fels-Training (${snap.route.name}): Ø ${report.overallScore}% · +${"%.1f".format(report.totalGain)} Skill-Punkte!"
-                        }
-                    }
-                }
+                val firstAsc = (routeRecords.value[snap.route.id]?.completedCount ?: 0) == 0
+                _isFirstAscentRun.value = firstAsc
+                // Trigger celebratory/exhausted/calm 3D lowering animation BEFORE showing evaluation card!
+                engine.startLowering(fromSummit = true, firstAscent = firstAsc)
+                finalizeAndPersistReport(isSummit = true, recordAsSummit = true)
+                _snapshot.value = engine.snapshot()
             }
         }
         return snap
